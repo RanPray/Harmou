@@ -157,7 +157,10 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         FACCESSAT2 | NEWFSTATAT | STATX | UTIMENSAT => {
             let flags = if n == STATX { 2 } else { 3 };
             // Without a path the open file itself is meant.
-            if a[1] == 0 || flag(flags, EMPTY) && given(a[1])?.is_empty() { call(n, a) } else { at(0, !flag(flags, NO_FOLLOW))? }
+            let open = a[1] == 0 || flag(flags, EMPTY) && given(a[1])?.is_empty();
+            let r = if open { call(n, a) } else { at(0, !flag(flags, NO_FOLLOW))? };
+            if r == 0 && (n == NEWFSTATAT || n == STATX) { owner(n, a, if open { None } else { Some(out.zero() as u64) }); }
+            r
         }
         READLINKAT => {
             let path = given(a[1])?;
@@ -199,9 +202,18 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             path.len() as i64 + 1
         }
         // An app's process is one Android user. Who it is for HarmonyOS is remembered here, and handed on by `exec`.
-        // shortcut: what belongs to whom is not remembered, init needs that for its folders.
-        FCHOWNAT => { given(a[1])?; 0 }
-        FCHOWN | SETGROUPS => 0,
+        // shortcut: whom a file belongs to is remembered for folders alone, and fstat does not tell it; the latter would
+        // cost a signal for each opened file until the C library's calls are rewritten.
+        FCHOWNAT => {
+            if flag(4, EMPTY) && given(a[1])?.is_empty() { return Ok(give_to(None, a[0], a[2], a[3])); }
+            place(a[0], given(a[1])?, !flag(4, NO_FOLLOW), &mut out, &mut rest)?;
+            let e = call(FACCESSAT, [AT_CWD, out.zero() as u64, 0, 0, 0, 0]);
+            // A link that leads nowhere is there all the same.
+            if e != 0 && !(flag(4, NO_FOLLOW) && call(READLINKAT, [AT_CWD, out.zero() as u64, out.zero() as u64, 0, 0, 0]) == -22) { return Err(e); }
+            give_to(Some(out.zero() as u64), 0, a[2], a[3])
+        }
+        FCHOWN => give_to(None, a[0], a[1], a[2]),
+        SETGROUPS => 0,
         158 => 0, // getgroups: none
         GETUID => me().ids[0] as i64,
         175 => me().ids[1] as i64,
@@ -226,6 +238,36 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         EXECVE => exec(a[0], a[1], a[2], &mut out, &mut rest)?,
         _ => call(n, a),
     })
+}
+
+const OWNER: &core::ffi::CStr = c"user.harker.owner";
+
+/// The user and group that a folder was given to.
+fn given_to(path: Option<u64>, fd: u64) -> [u32; 2] {
+    let mut who = [0u32; 2];
+    let (name, to) = (OWNER.as_ptr() as u64, who.as_mut_ptr() as u64);
+    let r = match path { Some(p) => call(9, [p, name, to, 8, 0, 0]), None => call(10, [fd, name, to, 8, 0, 0]) };
+    if r == 8 { who } else { [0; 2] }
+}
+
+fn give_to(path: Option<u64>, fd: u64, user: u64, group: u64) -> i64 {
+    let was = given_to(path, fd);
+    let new = [user as u32, group as u32];
+    let who: [u32; 2] = core::array::from_fn(|i| if new[i] == u32::MAX { was[i] } else { new[i] });
+    if who != was {
+        let (name, from) = (OWNER.as_ptr() as u64, who.as_ptr() as u64);
+        match path { Some(p) => call(6, [p, name, from, 8, 0, 0]), None => call(7, [fd, name, from, 8, 0, 0]) };
+    }
+    0
+}
+
+/// What belongs to the app is root's for HarmonyOS, or whose folder it was made.
+unsafe fn owner(n: u64, a: [u64; 6], path: Option<u64>) {
+    let (to, mode, id) = if n == STATX { (a[4], *((a[4] + 28) as *const u16) as u32, a[4] + 20) } else { (a[2], *((a[2] + 16) as *const u32), a[2] + 24) };
+    let id = id as *mut u32;
+    if to == 0 || *id != call(GETUID, [0; 6]) as u32 { return; }
+    let who = if mode & 0o170000 == 0o040000 { given_to(path, a[0]) } else { [0; 2] };
+    (*id, *id.add(1)) = (who[0], who[1]);
 }
 
 /// The calls that change who the process is: root may become anyone, others only one of those they are already.

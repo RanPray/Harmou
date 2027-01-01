@@ -7,7 +7,7 @@ t=$(mktemp -d)
 root="$t/root"
 mkdir -p "$root"/{bin,lib,etc,tmp,data,system/bin}
 cp "$(command -v busybox)" "$root/system/bin/busybox"
-for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true; do ln -s /system/bin/busybox "$root/bin/$n"; done
+for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true chown; do ln -s /system/bin/busybox "$root/bin/$n"; done
 cp -L /lib/ld-musl-aarch64.so.1 "$root/lib/"
 echo inside > "$root/etc/name"
 echo outside > "$t/name"
@@ -52,6 +52,7 @@ same 'id -u' 0
 same 'readlink /bin/ls; readlink -f /bin/ls' $'/system/bin/busybox\n/system/bin/busybox'
 same 'echo new > /data/file && mv /data/file /data/other && cat /data/other && ln -s /data/other /tmp/l && cat /tmp/l && rm /data/other /tmp/l && ls /data' $'new\nnew'
 same 'mkdir -p /data/a/b && touch /data/a/b/c && ls /data/a/b' c
+same 'mkdir /data/own && chown 1000:2000 /data/own && stat -c "%u %g" /data/own && chown :3 /data/own && stat -c "%u %g" /data/own /etc/name; chown 1 /nothing' $'1000 2000\n1000 3\n0 0\nchown: /nothing: No such file or directory'
 same '/bin/hello argument; echo " $?"' '/bin/hello inside 8 1 argument word 7'
 same '/bin/hello @' '1 20 30 4000000000 -1 0 uid=20 gid=7'
 same 'cd /bin; ./hello; echo " $?"' '/bin/hello inside 8 1 - word 7'

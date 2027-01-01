@@ -55,7 +55,7 @@ jobs:
           url=$(sed -n 's/^pub const URL: &str = "\(.*\)";/\1/p' rust/src/firmware.rs)
           size=$(sed -n 's/^pub const SIZE: u64 = \([0-9_]*\);/\1/p' rust/src/firmware.rs | tr -d _)
           # One connection gives 6 MB a second on some days, which is 20 minutes.
-          parts=8 each=$((size / 8 + 1)) out="$RUNNER_TEMP/firmware.zip"
+          set -o pipefail; parts=8 each=$((size / 8 + 1)) out="$RUNNER_TEMP/firmware.zip"
           part() { for _ in 1 2 3; do curl -fsSL -r "$1-$(($1 + each - 1))" "$url" | dd of="$out" bs=1M iflag=fullblock oflag=seek_bytes seek="$1" conv=notrunc status=none && return; done; return 1; }
           jobs=(); for i in $(seq 0 $((parts - 1))); do part $((i * each)) & jobs+=($!); done
           for j in "${jobs[@]}"; do wait "$j"; done
