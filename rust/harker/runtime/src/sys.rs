@@ -9,10 +9,10 @@ const SIGSYS: u64 = 31;
 const SIGSYS_BIT: u64 = 1 << (SIGSYS - 1);
 
 /// Sorted, for the filter.
-const OURS: [u64; 77] = [
+const OURS: [u64; 79] = [
     GETCWD, MKNODAT, MKDIRAT, UNLINKAT, SYMLINKAT, LINKAT, RENAMEAT, STATFS, TRUNCATE, FACCESSAT, CHDIR, FCHMODAT, FCHOWNAT, FCHOWN, OPENAT,
     READLINKAT, NEWFSTATAT, UTIMENSAT, SIGACTION, SIGPROCMASK,
-    143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, BIND, CONNECT, SENDTO, SETSOCKOPT, GETSOCKOPT, RECVMSG, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
+    143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, SOCKET, BIND, CONNECT, SENDTO, SETSOCKOPT, GETSOCKOPT, RECVMSG, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
     // extended attributes
     5, 6, 7, 8, 9, 10, 11, 12,
     // mounts, roots and rooms of its own; capabilities; the clock, the machine's names and its end
@@ -20,7 +20,10 @@ const OURS: [u64; 77] = [
     // who goes first
     119, 140, 274,
     GETPID, GETPPID, KILL, 130, TGKILL, SET_TID_ADDRESS,
+    SECCOMP,
 ];
+/// What prctl is asked that an app may not: the set of capabilities, the bits about them, its memory's borders, and filters.
+const RIGHTS: [u64; 5] = [22, 24, 28, 35, 47];
 
 #[repr(C)]
 struct Step { code: u16, yes: u8, no: u8, value: u32 }
@@ -37,17 +40,19 @@ pub fn filter() -> i64 {
     const TRAP: u32 = 0x0003_0000;
     const AND: u16 = 0x54;
     const N: usize = OURS.len();
-    let mut f: [Step; N + 21] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
+    let mut f: [Step; N + 22 + 2 + RIGHTS.len()] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
     let mut at = 0;
     let mut step = |code: u16, value: u32, to: usize| { f[at] = Step { code, yes: if to > 0 { (to - at - 1) as u8 } else { 0 }, no: 0, value }; at += 1; };
     // Where the parts begin: these are looked at further, and this finds out where a call comes from.
-    const IOCTLS: usize = N + 4;
+    const IOCTLS: usize = N + 5;
     const MAPS: usize = IOCTLS + 6;
-    const ORIGIN: usize = MAPS + 3;
+    const ASKS: usize = MAPS + 3;
+    const ORIGIN: usize = ASKS + 2 + RIGHTS.len();
     step(LOAD, 0, 0);
     for n in OURS { step(EQUAL, n as u32, ORIGIN); }
     step(EQUAL, IOCTL as u32, IOCTLS);
     step(EQUAL, MMAP as u32, MAPS);
+    step(EQUAL, PRCTL as u32, ASKS);
     step(ANSWER, ALLOW, 0);
     // Only the letters of binder, of the access tokens and of ashmem, so that the GPU's requests cost nothing.
     step(LOAD, 24, 0);
@@ -59,6 +64,9 @@ pub fn filter() -> i64 {
     // Only the way in which binder's users map it.
     step(LOAD, 40, 0);
     step(EQUAL, BINDER_MAP, ORIGIN);
+    step(ANSWER, ALLOW, 0);
+    step(LOAD, 16, 0);
+    for what in RIGHTS { step(EQUAL, what as u32, ORIGIN); }
     step(ANSWER, ALLOW, 0);
     step(LOAD, 12, 0);
     step(EQUAL, (BASE >> 32) as u32, ORIGIN + 3);
@@ -331,13 +339,20 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         BIND | CONNECT | SENDTO => {
             let i = if n == SENDTO { 4 } else { 1 };
             let mut name = [0u8; 110];
-            let Some((len, dir)) = socket(a[i], a[i + 1], n != BIND, &mut name, &mut out, &mut rest)? else { return Ok(call(n, a)) };
+            let Some((len, dir)) = socket(a[i], a[i + 1], n != BIND, &mut name, &mut out, &mut rest)? else {
+                let r = call(n, a);
+                return Ok(if r < 0 && n == BIND && name[..2] == [16, 0] { 0 } else { r });
+            };
             let mut b = a;
             (b[i], b[i + 1]) = (name.as_ptr() as u64, len);
             let r = call(n, b);
             call(CLOSE, [dir, 0, 0, 0, 0, 0]);
             r
         }
+        // Said to be done: a filter of HarmonyOS' own would also refuse what Harker asks of Android.
+        PRCTL | SECCOMP => 0,
+        // The kernel's news of devices, which no app hears: a socket on which none come.
+        SOCKET if (a[0], a[2]) == (16, 15) => call(n, [1, a[1] & !0xf | 2, 0, 0, 0, 0]),
         // Buffers larger than Android allows an app: as large as it may have them.
         SETSOCKOPT => call(n, [a[0], a[1], match (a[1], a[2]) { (1, 32) => 7, (1, 33) => 8, _ => a[2] }, a[3], a[4], 0]),
         GETSOCKOPT => {

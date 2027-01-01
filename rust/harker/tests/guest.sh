@@ -80,6 +80,13 @@ same 'echo a word > /dev/kmsg' ''
 musl-gcc -O1 -o "$root/bin/init" "$(dirname "$0")/binder.c" -lpthread
 got=$(timeout -s KILL 60 "$harker" "$root" /bin/init init) || failed=1
 if [[ "$got" == $'call and answer\nthe caller\'s number\none-way\na file\nan object called back\nnews of its end\n32000 calls from 16 threads\na dead manager' ]]; then echo "ok: binder"; else printf 'FAILED: binder\n%s\n' "$got"; failed=1; fi
+# A child that outlives init: nothing of HarmonyOS does.
+cat > "$t/left.c" <<'C'
+#include <unistd.h>
+int main(void) { if (!fork()) { execl("/bin/sleep", "sleep", "77", (char *)0); _exit(1); } sleep(1); return 0; }
+C
+musl-gcc -O1 -o "$root/bin/init" "$t/left.c"; "$harker" "$root" /bin/init init; sleep 0.3
+if pgrep -f 'sleep.* 77' > /dev/null; then echo "FAILED: a process outlived init"; failed=1; else echo "ok: nothing outlives init"; fi
 "$harker" --self-test "$t"
 if [[ -e "$t/harker-self-test" ]]; then echo "FAILED: the self-test left its file"; failed=1; fi
 time PATH=/bin "$harker" "$root" /bin/sh sh -c 'for i in $(seq 1 500); do /bin/true; done'

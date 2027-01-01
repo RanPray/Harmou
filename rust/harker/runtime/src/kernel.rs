@@ -61,6 +61,7 @@ pub const EXECVE: u64 = 221;
 pub const MMAP: u64 = 222;
 pub const MADVISE: u64 = 233;
 pub const RENAMEAT2: u64 = 276;
+pub const SECCOMP: u64 = 277;
 pub const GETRANDOM: u64 = 278;
 pub const MEMFD: u64 = 279;
 pub const STATX: u64 = 291;

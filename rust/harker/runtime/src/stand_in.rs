@@ -58,6 +58,8 @@ pub fn open(path: &[u8], flags: u64) -> Option<i64> {
         return NOT_HERE.contains(&name).then(|| holding(&[b"{\"jobs\":[],\"services\":[]}\n"]));
     }
     match path {
+        // All of HarmonyOS' parts lie in its folder already.
+        b"/vendor/etc/fstab.harmou" => Some(holding(&[b"/dev/harmou/misc /misc none none nofail\n"])),
         // With seals, as its users may forbid further writing.
         b"/dev/ashmem" => Some(call(MEMFD, [c"ashmem".as_ptr() as u64, 2 | flags >> 19 & 1, 0, 0, 0, 0])),
         b"/dev/access_token_id" | b"/dev/code_sign" => Some(holding(&[])),

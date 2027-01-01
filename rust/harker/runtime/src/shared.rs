@@ -197,10 +197,44 @@ unsafe fn keeper(s: &'static Shared) {
             } else {
                 call(CLOSE, [e[1] & 0xffff_ffff, 0, 0, 0, 0, 0]);
                 let pid = (e[1] >> 32) as u32;
-                if pid == init { exit(0); }
+                if pid == init { end_all(); exit(0); }
                 crate::binder::ended(s, pid);
             }
         }
         if any { for a in asked.iter_mut().filter(|a| **a != 0) { if call(KILL, [*a as u64, 0, 0, 0, 0, 0]) == -3 { crate::binder::ended(s, *a); *a = 0; } } }
+    }
+}
+
+/// Without init there is no HarmonyOS: whatever still runs of it ends, and nothing else, as only Harker's processes are meant.
+fn end_all() {
+    let own = &crate::me().own;
+    let own = &own[..own.iter().position(|c| *c == 0).unwrap_or(own.len())];
+    // Twice, for those that were being started.
+    for _ in 0..2 {
+        let proc = call(OPENAT, [AT_CWD, c"/proc".as_ptr() as u64, 0o2040000, 0, 0, 0]);
+        if proc < 0 { return; }
+        #[repr(align(8))]
+        struct Room([u8; 4096]);
+        let mut room = Room([0; 4096]);
+        loop {
+            let n = call(61, [proc as u64, room.0.as_mut_ptr() as u64, 4096, 0, 0, 0]);
+            if n <= 0 { break; }
+            let mut at = 0;
+            while at < n as usize {
+                let entry = &room.0[at..];
+                at += u16::from_ne_bytes([entry[16], entry[17]]) as usize;
+                let name = &entry[19..];
+                let digits = name.iter().take_while(|c| c.is_ascii_digit()).count();
+                let pid = name[..digits].iter().fold(0u32, |n, c| n.wrapping_mul(10).wrapping_add((c - b'0') as u32));
+                if digits == 0 || pid == own_pid() { continue; }
+                let mut path = [0u8; 16];
+                path[..digits].copy_from_slice(&name[..digits]);
+                path[digits..digits + 4].copy_from_slice(b"/exe");
+                let mut exe = [0u8; 512];
+                let len = call(READLINKAT, [proc as u64, path.as_ptr() as u64, exe.as_mut_ptr() as u64, 512, 0, 0]);
+                if len > 0 && exe[..len as usize] == *own { call(KILL, [pid as u64, 9, 0, 0, 0, 0]); }
+            }
+        }
+        call(CLOSE, [proc as u64, 0, 0, 0, 0, 0]);
     }
 }

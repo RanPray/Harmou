@@ -23,6 +23,6 @@ grep -E '(exit_group\([1-9]|SIG(SEGV|ABRT|ILL|BUS|TRAP) )' "$log" | awk '!seen[$
     grep "^$p " "$log" | grep -v -- '--- SIGSYS\|rt_sigreturn\|readlinkat\|ENETDOWN\|munmap\|mprotect\|futex' | tail -n 14 | cut -c1-230
 done
 echo "-- the end"; grep -v -- '--- SIGSYS\|rt_sigreturn\|readlinkat\|ENETDOWN' "$log" | tail -n 25 | cut -c1-230
-printf '\n== kmsg\n'; sed -E 's/<[0-9]>\[/\n[/g' "$root/../kmsg.log" | grep -v '^$\|Failed to change mode\|INFO\]\[init_service_manager\|Args size is wrong\|ServiceLaunch name' | cut -c1-260 > "$root/../kmsg.short"
-wc -l "$root/../kmsg.short"; head -n 60 "$root/../kmsg.short"; echo "-- services"; grep -E 'ServiceStart started|exit with|signal|bootevent|ServiceReap' "$root/../kmsg.short" | cut -c1-170 | head -n 250; echo "-- its end"; tail -n 60 "$root/../kmsg.short"
+printf '\n== kmsg\n'; sed -E 's/<[0-9]>\[/\n[/g' "$root/../kmsg.log" | grep -av '^$\|Failed to change mode\|INFO\]\[init_service_manager\|Args size is wrong\|ServiceLaunch name' | cut -c1-260 > "$root/../kmsg.short"
+wc -l "$root/../kmsg.short"; head -n 60 "$root/../kmsg.short"; echo "-- services"; grep -aE 'ServiceStart started|exit with|signal|bootevent|ServiceReap' "$root/../kmsg.short" | cut -c1-170 | head -n 250; echo "-- its end"; tail -n 60 "$root/../kmsg.short"
 exit $failed
