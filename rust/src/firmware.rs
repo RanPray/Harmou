@@ -17,6 +17,10 @@ pub const ROOM: u64 = 13_000_000_000;
 
 /// The images that make a HarmonyOS. Without the first four it is not a full package.
 const IMAGES: [&str; 5] = ["system", "vendor", "sys_prod", "chip_prod", "cust"];
+/// How the files are laid out; raised when those of an older Harmou no longer do, which then are made anew from the
+/// package. 1 was r5's and had nothing beside the images' folders.
+const LAYOUT: u32 = 2;
+
 /// Files for HUAWEI's own chips that no other phone can use; `!` keeps what lies below such a folder after all.
 const SKIP: [&str; 11] = [
     "/sys_prod/variant/region_comm/china/ai_model/llm",
@@ -213,12 +217,14 @@ pub fn install(f: &File, pack: &Pack, dir: &Path, tell: &mut dyn FnMut(f32) -> b
     })?;
     let mark = dir.join("installed.new");
     let file = File::create(&mark)?;
-    file.write_all_at(format!("{}\n", pack.version).as_bytes(), 0)?;
+    file.write_all_at(format!("{} {LAYOUT}\n", pack.version).as_bytes(), 0)?;
     file.sync_all()?;
     fs::rename(mark, dir.join("installed"))
 }
 
-pub fn installed(dir: &Path) -> bool { dir.join("installed").is_file() && dir.join("root/system").is_dir() }
+pub fn installed(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("installed")).is_ok_and(|s| s.trim_end().ends_with(&format!(" {LAYOUT}"))) && dir.join("root/system").is_dir()
+}
 
 pub fn remove(dir: &Path) -> io::Result<()> {
     match fs::remove_dir_all(dir) { Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), r => r }
