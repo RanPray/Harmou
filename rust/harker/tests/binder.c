@@ -1,5 +1,6 @@
 /* Binder in Harker, spoken to directly. Starts as HarmonyOS' init: a manager, and clients that call it, hand it an object
  * that it calls back and a file, and end before it. Prints one line for each thing that works. */
+#define _GNU_SOURCE
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
@@ -10,6 +11,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -84,6 +86,14 @@ static void *worker(void *p) { serve(); return p; }
 int main(void) {
     setvbuf(stdout, 0, _IOLBF, 0);
     CHECK(getpid() == 1);
+    { /* who speaks on a socket: HarmonyOS' number and user, not Android's */
+        int s[2], yes = 1, st; CHECK(!socketpair(AF_UNIX, SOCK_DGRAM, 0, s) && !setsockopt(s[0], SOL_SOCKET, SO_PASSCRED, &yes, sizeof yes));
+        struct ucred c; socklen_t l = sizeof c; CHECK(!getsockopt(s[0], SOL_SOCKET, SO_PEERCRED, &c, &l) && c.pid == 1 && c.uid == 0 && c.gid == 0);
+        pid_t child = fork(); if (!child) { CHECK(!setresgid(7, 7, 7) && !setresuid(30, 30, 30)); _exit(write(s[1], "x", 1) != 1); }
+        char b, room[CMSG_SPACE(sizeof c)] __attribute__((aligned(8))); struct iovec v = {&b, 1}; struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1, .msg_control = room, .msg_controllen = sizeof room};
+        CHECK(wait(&st) == child && !st && recvmsg(s[0], &m, 0) == 1 && CMSG_FIRSTHDR(&m)); memcpy(&c, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof c);
+        CHECK(c.pid == child && c.uid == 30 && c.gid == 7);
+    }
     int up[2]; CHECK(!pipe(up));
     pid_t manager = fork();
     if (!manager) { start(); CHECK(!ioctl(fd, _IOW('b', 7, int), 0)); CHECK(write(up[1], "x", 1) == 1); pthread_t t; for (int i = 0; i < 3; i++) pthread_create(&t, 0, worker, 0); serve(); }

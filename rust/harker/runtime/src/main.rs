@@ -15,6 +15,7 @@ mod elf;
 mod binder;
 mod kernel;
 mod shared;
+mod stand_in;
 mod sys;
 
 use core::arch::global_asm;

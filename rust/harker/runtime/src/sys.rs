@@ -1,6 +1,6 @@
 //! The calls that Harker answers in the place of Android's kernel: those with a path, those about who the process is,
 //! the start of another program, and those that could switch off the signal all of this arrives by.
-use crate::{binder, elf, shared};
+use crate::{binder, elf, shared, stand_in};
 use crate::kernel::*;
 use crate::{me, me_mut, BASE, SPAN};
 use harker::path::{inside, resolve, Buf, MAX};
@@ -9,10 +9,10 @@ const SIGSYS: u64 = 31;
 const SIGSYS_BIT: u64 = 1 << (SIGSYS - 1);
 
 /// Sorted, for the filter.
-const OURS: [u64; 74] = [
+const OURS: [u64; 77] = [
     GETCWD, MKNODAT, MKDIRAT, UNLINKAT, SYMLINKAT, LINKAT, RENAMEAT, STATFS, TRUNCATE, FACCESSAT, CHDIR, FCHMODAT, FCHOWNAT, FCHOWN, OPENAT,
     READLINKAT, NEWFSTATAT, UTIMENSAT, SIGACTION, SIGPROCMASK,
-    143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, BIND, CONNECT, SENDTO, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
+    143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, BIND, CONNECT, SENDTO, SETSOCKOPT, GETSOCKOPT, RECVMSG, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
     // extended attributes
     5, 6, 7, 8, 9, 10, 11, 12,
     // mounts, roots and rooms of its own; capabilities; the clock, the machine's names and its end
@@ -37,23 +37,24 @@ pub fn filter() -> i64 {
     const TRAP: u32 = 0x0003_0000;
     const AND: u16 = 0x54;
     const N: usize = OURS.len();
-    let mut f: [Step; N + 20] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
+    let mut f: [Step; N + 21] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
     let mut at = 0;
     let mut step = |code: u16, value: u32, to: usize| { f[at] = Step { code, yes: if to > 0 { (to - at - 1) as u8 } else { 0 }, no: 0, value }; at += 1; };
     // Where the parts begin: these are looked at further, and this finds out where a call comes from.
     const IOCTLS: usize = N + 4;
-    const MAPS: usize = IOCTLS + 5;
+    const MAPS: usize = IOCTLS + 6;
     const ORIGIN: usize = MAPS + 3;
     step(LOAD, 0, 0);
     for n in OURS { step(EQUAL, n as u32, ORIGIN); }
     step(EQUAL, IOCTL as u32, IOCTLS);
     step(EQUAL, MMAP as u32, MAPS);
     step(ANSWER, ALLOW, 0);
-    // Only the letters of binder and of the access tokens, so that the GPU's requests cost nothing.
+    // Only the letters of binder, of the access tokens and of ashmem, so that the GPU's requests cost nothing.
     step(LOAD, 24, 0);
     step(AND, 0xff00, 0);
     step(EQUAL, (b'b' as u32) << 8, ORIGIN);
     step(EQUAL, (b'A' as u32) << 8, ORIGIN);
+    step(EQUAL, 0x7700, ORIGIN);
     step(ANSWER, ALLOW, 0);
     // Only the way in which binder's users map it.
     step(LOAD, 40, 0);
@@ -148,7 +149,17 @@ pub fn place(dir: u64, path: &[u8], last: bool, out: &mut Buf, rest: &mut Buf) -
         base.set_len(n as usize);
     }
     let from = match inside(root, base.get()) { Some(p) => p, None => base.get() };
-    resolve(root, from, path, last, out, rest, &mut link).map_err(|e| -(e as i64))
+    resolve(root, from, path, last, out, rest, &mut link).map_err(|e| -(e as i64))?;
+    // Number 1 has another number for Android.
+    if let Some(more) = out.get().strip_prefix(b"/proc/1").filter(|m| m.is_empty() || m[0] == b'/') {
+        let mut name = [0u8; 10];
+        number(shared::real(1) as u32, &mut name);
+        rest.cut(0);
+        rest.add(more).map_err(|e| -(e as i64))?;
+        out.cut(6);
+        out.add(name.split(|c| *c == 0).next().unwrap_or(&[])).and_then(|_| out.add(rest.get())).map_err(|e| -(e as i64))?;
+    }
+    Ok(())
 }
 
 fn number(mut n: u32, to: &mut [u8]) {
@@ -189,9 +200,9 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
                 Some(b"/dev/binder") => return Ok(binder::open(0, a[2])),
                 Some(b"/dev/hwbinder") => return Ok(binder::open(1, a[2])),
                 Some(b"/dev/vndbinder") => return Ok(binder::open(2, a[2])),
-                Some(b"/dev/access_token_id") => return Ok(call(MEMFD, [c"access_token".as_ptr() as u64, (a[2] >> 19 & 1), 0, 0, 0, 0])),
                 _ => {}
             }
+            if let Some(fd) = stand_in::open(inside(me().root, out.get()).unwrap_or(out.get()), a[2]) { return Ok(fd); }
             // The settings of Android's kernel are not HarmonyOS' to change.
             if out.get().starts_with(b"/proc/sys/") && a[2] & 3 != 0 { return Ok(call(OPENAT, [AT_CWD, c"/dev/null".as_ptr() as u64, a[2] & 0o2000003, 0, 0, 0])); }
             call(OPENAT, [AT_CWD, out.zero() as u64, a[2], a[3], 0, 0])
@@ -248,7 +259,7 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         GETPID | GETPPID | SET_TID_ADDRESS => shared::seen(call(n, a)),
         KILL | 130 => call(n, [shared::real(a[0] as i32 as i64) as u64, a[1], 0, 0, 0, 0]),
         TGKILL => call(n, [shared::real(a[0] as i32 as i64) as u64, shared::real(a[1] as i32 as i64) as u64, a[2], 0, 0, 0]),
-        IOCTL => binder::ioctl(a[0], a[1] as u32, a[2]).unwrap_or_else(|| call(n, a)),
+        IOCTL => binder::ioctl(a[0], a[1] as u32, a[2]).or_else(|| stand_in::ashmem(a[0], a[1] as u32, a[2])).unwrap_or_else(|| call(n, a)),
         MMAP => binder::mmap(a).unwrap_or_else(|| call(n, a)),
         // shortcut: nothing is mounted and no process gets a root or a room of its own; apps of HarmonyOS need that.
         39 | 40 | 41 | 97 | 268 => 0,
@@ -262,6 +273,11 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         REBOOT => if a[2] == 0 || a[2] == 0x89abcdef { 0 } else { exit(0) },
         // Android gives an app no first place; asking for one is no error.
         119 | 140 | 274 => match call(n, a) { EPERM | EACCES => 0, r => r },
+        STATFS if given(a[0])? == b"/sys/fs/selinux" => {
+            let mut told = [0u64; 15];
+            (told[0], told[1]) = (0xf97c_ff8c, 4096);
+            if copy_out(a[1], &told) { 0 } else { EFAULT }
+        }
         CHDIR | STATFS | TRUNCATE | 5 | 6 | 8 | 9 | 11 | 12 => {
             // Of each pair of attribute calls the second looks at a link itself.
             place(AT_CWD, given(a[0])?, !matches!(n, 6 | 9 | 12), &mut out, &mut rest)?;
@@ -300,7 +316,7 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             let from = if n == GETRESUID { 0 } else { 3 };
             if (0..3).all(|i| copy_out(a[i], &me().ids[from + i])) { 0 } else { EFAULT }
         }
-        SETREGID..=147 | 149 | 151 | SETFSGID => become_(n, a),
+        SETREGID..=147 | 149 | 151 | SETFSGID => { let r = become_(n, a); if r == 0 { shared::note(); } r }
         SIGACTION => {
             if a[0] == SIGSYS {
                 if a[2] != 0 && !copy_out(a[2], &Action { handler: 0, flags: 0, restorer: 0, mask: 0 }) { return Err(EFAULT); }
@@ -320,6 +336,27 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             (b[i], b[i + 1]) = (name.as_ptr() as u64, len);
             let r = call(n, b);
             call(CLOSE, [dir, 0, 0, 0, 0, 0]);
+            r
+        }
+        // Buffers larger than Android allows an app: as large as it may have them.
+        SETSOCKOPT => call(n, [a[0], a[1], match (a[1], a[2]) { (1, 32) => 7, (1, 33) => 8, _ => a[2] }, a[3], a[4], 0]),
+        GETSOCKOPT => {
+            let r = call(n, a);
+            if r == 0 && (a[1], a[2]) == (1, 17) && *(a[4] as *const u32) >= 12 { stand_in::who(a[3]); }
+            r
+        }
+        RECVMSG => {
+            let r = call(n, a);
+            if r >= 0 {
+                let head = &*(a[1] as *const [u64; 7]);
+                let (mut at, end) = (head[4], head[4] + head[5]);
+                while head[4] != 0 && at + 16 <= end {
+                    let len = *(at as *const u64);
+                    if len < 16 { break; }
+                    if *((at + 8) as *const [u32; 2]) == [1, 2] && len >= 28 { stand_in::who(at + 16); }
+                    at += (len + 7) & !7;
+                }
+            }
             r
         }
         EXECVE => exec(a[0], a[1], a[2], &mut out, &mut rest)?,

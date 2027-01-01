@@ -7,7 +7,7 @@ t=$(mktemp -d)
 root="$t/root"
 mkdir -p "$root"/{bin,lib,etc,tmp,data,system/bin}
 cp "$(command -v busybox)" "$root/system/bin/busybox"
-for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true chown; do ln -s /system/bin/busybox "$root/bin/$n"; done
+for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true chown grep; do ln -s /system/bin/busybox "$root/bin/$n"; done
 cp -L /lib/ld-musl-aarch64.so.1 "$root/lib/"
 echo inside > "$root/etc/name"
 echo outside > "$t/name"
@@ -74,6 +74,7 @@ same '/bin/script one' 'script /bin/script one'
 same 'seq 1 2000 | wc -l; echo x > /dev/null; ls /dev/null' $'2000\n/dev/null'
 same '/bin/nothing; echo $?' $'sh: /bin/nothing: not found\n127'
 same 'for i in $(seq 1 200); do /bin/true || echo bad; done; echo done' done
+same 'grep -o hardware=harmou /proc/cmdline; cat /sys/fs/selinux/enforce; echo; cat /proc/self/attr/current | wc -c' $'hardware=harmou\n0\n14'
 same 'echo a word > /dev/kmsg' ''
 [[ "$(cat "$t/kmsg.log")" == "a word" ]] || { echo "FAILED: the kernel's log"; failed=1; }
 musl-gcc -O1 -o "$root/bin/init" "$(dirname "$0")/binder.c" -lpthread
