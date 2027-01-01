@@ -16,9 +16,11 @@ wait_for() { for _ in $(seq 60); do if adb logcat -d -s Harmou | grep -q "$1"; t
 # Presses what another app shows under a text.
 press() {
     local at a b c d
-    for _ in $(seq 15); do
+    for _ in $(seq 25); do
         adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
         at=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -m1 "text=\"$1\"" | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p') || true
+        # Its list of recent files does not grow by itself; pulled down it looks again.
+        if [[ -z "$at" ]] && (( _ % 5 == 0 )); then adb shell input swipe 500 700 500 1500; fi
         if [[ -n "$at" ]]; then read -r a b c d <<< "$at"; adb shell input tap $(((a + c) / 2)) $(((b + d) / 2)); return; fi
         sleep 1
     done

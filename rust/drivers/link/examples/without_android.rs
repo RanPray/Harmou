@@ -100,11 +100,11 @@ fn serve(c: OwnedFd, all: All, out: String, size: Head) {
                 if last.elapsed() > Duration::from_secs(4) {
                     let now = draw(&all, layers, size.w, size.h);
                     if now != before {
-                        let ppm = [format!("P6 {} {} 255\n", size.w, size.h).as_bytes(), &now].concat();
+                        let ppm = [format!("P6\n{} {}\n255\n", size.w, size.h).as_bytes(), &now].concat();
                         let _ = std::fs::write(format!("{out}.new"), ppm).and_then(|_| std::fs::rename(format!("{out}.new"), format!("{out}-{count:05}.ppm")));
                         println!("picture {count}: {} layers, {:?}", layers.len(), layers.iter().map(|l| (l.to, l.format, l.flags)).collect::<Vec<_>>());
                         before = now;
-                    }
+                    } else { println!("picture {count}: as before"); }
                     last = Instant::now();
                 }
                 drop(fds);

@@ -9,6 +9,7 @@ fn checks() -> Vec<Check> {
         c("hard-drive", "storage_row", "182.4 GB", "storage_ok", Level::Ok),
         c("smartphone", "Android", "16", "android_ok", Level::Ok),
         c("terminal", "Kernel", "Linux 6.6", "kernel_ok", Level::Ok),
+        c("layers", "children", "", "children_12", Level::Warn),
     ]
 }
 

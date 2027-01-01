@@ -569,24 +569,26 @@ impl Ui {
     }
 
     fn check_list(&mut self, d: &mut Draw, y: f32, x: f32, w: f32) -> f32 {
-        let h = self.checks.len() as f32 * 70.0 + 10.0;
+        let notes: Vec<Vec<String>> = self.checks.iter().map(|c| { let n = d.t(c.note); d.lines(12.5, Medium, n, w - 92.0) }).collect();
+        let rows: Vec<f32> = notes.iter().map(|n| 53.0 + 17.0 * n.len().max(1) as f32).collect();
+        let h = rows.iter().sum::<f32>() + 10.0;
         self.card(d, x, y, w, h);
         for (i, c) in self.checks.iter().enumerate() {
-            let ry = y + 5.0 + i as f32 * 70.0;
+            let ry = y + 5.0 + rows[..i].iter().sum::<f32>();
             let (mark, color) = match c.level { Level::Ok => ("check", RED), Level::Warn => ("circle-alert", AMBER), Level::Fail => ("x", INK) };
             d.fill(x + 16.0, ry + 14.0, 42.0, 42.0, 15.0, rgba(BLUSH, 1.0));
             d.icon(c.icon, x + 27.0, ry + 25.0, 20.0, rgba(RED, 1.0));
-            let (t, n) = (d.t(c.title), d.t(c.note));
+            let t = d.t(c.title);
             let t = if t.is_empty() { c.title } else { t };
             let tw = d.text(x + 72.0, ry + 15.0, 16.0, Bold, rgba(INK, 1.0), t);
             d.end(x + w - 50.0, ry + 16.0, 14.0, Medium, rgba(MUTED, 1.0), &c.value, w - 134.0 - tw);
             d.fill(x + w - 40.0, ry + 14.0, 24.0, 24.0, 12.0, rgba(color, 1.0));
             d.icon(if mark == "circle-alert" { "info" } else { mark }, x + w - 35.0, ry + 19.0, 14.0, rgba(CREAM, 1.0));
-            d.fit(x + 72.0, ry + 39.0, 12.5, Medium, rgba(if c.level == Level::Ok { MUTED } else { color }, 1.0), n, w - 92.0);
-            if i + 1 < self.checks.len() { d.fill(x + 72.0, ry + 69.5, w - 88.0, 1.0, 0.0, rgba(TRACK, 1.0)); }
+            for (k, l) in notes[i].iter().enumerate() { d.fit(x + 72.0, ry + 39.0 + 17.0 * k as f32, 12.5, Medium, rgba(if c.level == Level::Ok { MUTED } else { color }, 1.0), l, w - 92.0); }
+            if i + 1 < self.checks.len() { d.fill(x + 72.0, ry + rows[i] - 0.5, w - 88.0, 1.0, 0.0, rgba(TRACK, 1.0)); }
         }
-        let worst = self.checks.iter().map(|c| c.level as u8).max().unwrap_or(0);
-        let (key, color) = [("verdict_ok", RED), ("verdict_room", AMBER), ("verdict_bad", INK)][worst as usize];
+        let any = |f: fn(&Check) -> bool| self.checks.iter().any(f);
+        let (key, color) = if any(|c| c.level == Level::Fail) { ("verdict_bad", INK) } else if any(|c| c.note == "storage_min") { ("verdict_room", AMBER) } else { ("verdict_ok", RED) };
         let t = d.t(key);
         d.fill(x + 10.0, y + h + 21.0, 8.0, 8.0, 4.0, rgba(color, 1.0));
         d.fit(x + 26.0, y + h + 16.0, 14.0, Bold, rgba(color, 1.0), t, w - 34.0);
