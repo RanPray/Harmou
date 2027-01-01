@@ -25,7 +25,7 @@ press() {
     end "not on the screen: $1"
 }
 adb install -r "$apk"
-adb push "$package" /sdcard/Download/update_full_base.zip
+adb push "$package" "/sdcard/Download/my file (1).bin"
 adb logcat -c
 adb shell am start -W -n "$app/.HarmouActivity"
 shot 1-welcome 8
@@ -40,7 +40,8 @@ tap $((width / 6)) $bar; sleep 1
 # The buttons of the firmware card on the home page, under the status bar.
 top=$(($(adb shell dumpsys window | grep -m1 -oE 'type=statusBars frame=\[0,0\]\[[0-9]+,[0-9]+' | grep -o '[0-9]*$' || echo $((24 * density / 160))) * 160 / density))
 tap $((width * 3 / 4)) $((top + 566)); shot 7-picker 4
-press update_full_base.zip
+# Only what is inside counts, not the name.
+press "my file (1).bin"
 wait_for Import; shot 8-ready 4
 tap $((width / 2)) $((top + 590)); shot 9-preparing 1
 wait_for "prepared in"; shot 10-prepared 3

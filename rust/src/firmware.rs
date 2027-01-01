@@ -83,6 +83,8 @@ pub fn look(f: &File) -> io::Result<Pack> {
         let (name_len, extra, comment) = (num(&d, p + 28, 2)? as usize, num(&d, p + 30, 2)? as usize, num(&d, p + 32, 2)? as usize);
         let mut x = p + 46 + name_len;
         let name = d.get(p + 46..x).ok_or_else(|| bad("a damaged zip"))?;
+        // Packed again by hand, all of it may lie in a folder.
+        let name = name.rsplit(|c| *c == b'/').next().unwrap();
         let stop = x + extra;
         while x + 4 <= stop {
             let (id, n, mut q) = (num(&d, x, 2)?, num(&d, x + 2, 2)? as usize, x + 4);
@@ -255,7 +257,7 @@ mod tests {
         for (_, data) in images { bin.extend(data); }
         let (mut zip, mut table) = (vec![], vec![]);
         let info = format!("deviceModel={model}\nversionCode=20700130\n");
-        for (name, data) in [("package_info", info.as_bytes()), ("update.bin", &bin)] {
+        for (name, data) in if long { [("full/package_info", info.as_bytes()), ("full/update.bin", &bin)] } else { [("package_info", info.as_bytes()), ("update.bin", &bin)] } {
             let mut z = DeflateEncoder::new(vec![], Compression::fast());
             z.write_all(data).unwrap();
             let packed = z.finish().unwrap();
