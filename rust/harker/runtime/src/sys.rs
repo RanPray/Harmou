@@ -213,8 +213,8 @@ fn named(dir: u64, path: &[u8], last: bool, out: &mut Buf, rest: &mut Buf) -> Re
         base.set_len(n as usize);
         if mounted::back(base.get(), rest)? { base.cut(0); base.add(rest.get()).map_err(|e| -(e as i64))?; }
     }
-    // appspawn stands in there and asks for "system/framework/...", which is not in it.
-    if path.starts_with(b"system/") && base.get().strip_prefix(root) == Some(b"/mnt/sandbox/chipset") { base.cut(root.len()); base.add(b"/").map_err(|e| -(e as i64))?; }
+    // appspawn and others ask for "system/lib64/..." like this and mean the one in "/", wherever they stand.
+    if dir as i32 == AT_CWD as i32 && (path.starts_with(b"system/lib") || path.starts_with(b"system/framework/")) { base.cut(0); base.add(root).and_then(|_| base.add(b"/")).map_err(|e| -(e as i64))?; }
     resolve(root, base.get(), path, last, out, rest, &mut link).map_err(|e| -(e as i64))?;
     // Number 1 has another number for Android.
     if let Some(more) = out.get().strip_prefix(b"/proc/1").filter(|m| m.is_empty() || m[0] == b'/') {

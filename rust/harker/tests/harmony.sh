@@ -17,16 +17,18 @@ printf '\n== init\n'; log="$root/../init.strace"
 room() { sudo timeout -s KILL "$1" unshare --pid --fork --kill-child=KILL --mount-proc setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups env -i ${FAULT:+FAULT="$FAULT"} PATH=/usr/bin:/system/bin:/vendor/bin "${@:2}"; }
 cat > "$root/../run.sh" <<'S'
 cd "$2"; [[ -z "${3:-}" ]] || { mkfifo "$2/../hands"; "$4" "$2/.." 720 1600 <> "$2/../hands" & sleep 1; "$3" "$2" "$2/../seen" 720 1600 320 > "$2/../screen.log" 2>&1 & sleep 2; }
+printf "hilog.buffersize.%s=8388608\n" global app core init > "$2/sys_prod/etc/param/harmou_test.para"
 "$1" "$2" /system/bin/init init > /dev/null 2>&1 &
 # Where a program faults, for as often as it does.
 [[ -z "${FAULT:-}" ]] || (for _ in 1; do until p=$(pgrep -f "^harker.*$FAULT" | head -n 1); [[ -n "$p" ]]; do sleep 0.1; done; timeout 65 gdb -q -batch -p "$p" -x "$5" 2>&1 | grep -v '^\[\(New\|Thread\)\|^warning' | tail -n 60; done) > "$2/../fault.log" &
 # Its log is read while it runs: it is gone with the last of it.
-for i in $(seq 14); do sleep 10; timeout 9 "$1" "$2" /system/bin/hilog hilog -x > "$2/../hilog.new" 2>/dev/null; [[ $(wc -l < "$2/../hilog.new") -lt 50 ]] || cat "$2/../hilog.new" >> "$2/../hilog.all"; done
-echo "-- what runs after 150 seconds"; ps -eo args --no-headers | sed "s#^harker [^ ]* ##" | grep -v '^ps \|^sed \|^sleep \|run.sh\|without_android\|examples/machine' | cut -c1-110 | sort | uniq -c | sort -rn
+for i in $(seq 32); do sleep 10; timeout 20 "$1" "$2" /system/bin/hilog hilog -x > "$2/../hilog.new" 2>/dev/null; [[ $(wc -l < "$2/../hilog.new") -lt 50 ]] || cat "$2/../hilog.new" >> "$2/../hilog.all"; done
+echo "-- where they stand"; for p in /proc/[0-9]*; do readlink $p/cwd; done 2>/dev/null | sed "s#^$2#R#" | sort | uniq -c | sort -rn | head -n 20
+echo "-- what runs after 330 seconds"; ps -eo args --no-headers | sed "s#^harker [^ ]* ##" | grep -v '^ps \|^sed \|^sleep \|run.sh\|without_android\|examples/machine' | cut -c1-110 | sort | uniq -c | sort -rn
 echo "-- memory"; free -m | head -n 2
 awk '!s[$0]++' "$2/../hilog.all" > "$2/../hilog.txt"; wc -l "$2/../hilog.txt"
 S
-room 200 bash "$root/../run.sh" "$harker" "$root" "${3:+$(realpath "$3")}" "${4:+$(realpath "$4")}" "$(realpath "$(dirname "$0")")/fault.py" || true
+room 380 bash "$root/../run.sh" "$harker" "$root" "${3:+$(realpath "$3")}" "${4:+$(realpath "$4")}" "$(realpath "$(dirname "$0")")/fault.py" || true
 echo "-- the screen"; head -n 60 "$root/../screen.log" 2>/dev/null | cut -c1-400
 short() { sed -E 's/<[0-9]>\[/\n[/g' "$root/../kmsg.log" | grep -av '^$\|Failed to change mode\|INFO\]\[init_service_manager\|Args size is wrong\|ServiceLaunch name' | cut -c1-260; }
 echo "-- how services ended"; short | grep -a 'Child process' | sed 's/.*Child process //; s/(pid [0-9]*)//' | sort | uniq -c | sort -rn | head -n 70
