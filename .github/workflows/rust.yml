@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup target add aarch64-unknown-none-softfloat aarch64-unknown-linux-ohos && sudo apt-get update -q && sudo apt-get install -qy strace lld webp patchelf libvulkan-dev gdb && sudo sysctl -q kernel.yama.ptrace_scope=0 && df -h .
+      - run: rustup target add aarch64-unknown-none-softfloat aarch64-unknown-linux-ohos && sudo apt-get update -q && sudo apt-get install -qy strace lld webp patchelf libvulkan-dev gdb spirv-tools && sudo sysctl -q kernel.yama.ptrace_scope=0 && df -h .
       - run: cd rust/harker/runtime && cargo build --locked --release
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml --example install --example machine
       - run: cd rust/drivers && bash build.sh "$RUNNER_TEMP/lay" && cargo build --locked --release -p link --example without_android

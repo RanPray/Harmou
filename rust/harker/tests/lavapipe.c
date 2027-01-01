@@ -2,7 +2,10 @@
  * Here everything is waited for instead, so each such file is -1, which Vulkan takes for done long ago. */
 #define VK_NO_PROTOTYPES
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
@@ -118,11 +121,37 @@ static void fence_properties(VkPhysicalDevice p, const VkPhysicalDeviceExternalF
     o->exportFromImportedHandleTypes = o->compatibleHandleTypes = yes ? i->handleType : 0; o->externalFenceFeatures = yes ? 3 : 0;
 }
 
+/* Shaders that lavapipe refuses are kept in /data/refused-*.spv, for the log to say why. */
+static struct { VkShaderModule m; void *code; size_t size; } modules[4096];
+static unsigned last_module;
+static VkResult create_module(VkDevice d, const VkShaderModuleCreateInfo *c, const VkAllocationCallbacks *a, VkShaderModule *m) {
+    VkResult r = OF(d, vkCreateShaderModule)(d, c, a, m);
+    if (!r) {
+        unsigned i = __atomic_fetch_add(&last_module, 1, __ATOMIC_RELAXED) % 4096;
+        void *k = malloc(c->codeSize); if (k) { memcpy(k, c->pCode, c->codeSize); free(modules[i].code); modules[i].m = *m; modules[i].size = c->codeSize; modules[i].code = k; }
+    }
+    return r;
+}
+static VkResult create_pipelines(VkDevice d, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *c, const VkAllocationCallbacks *a, VkPipeline *out) {
+    VkResult r = OF(d, vkCreateGraphicsPipelines)(d, cache, n, c, a, out);
+    static unsigned count;
+    if (r < 0) for (uint32_t s = 0; s < c->stageCount && count < 16; s++) {
+        const void *code = 0; size_t size = 0;
+        for (const VkBaseInStructure *p = c->pStages[s].pNext; p; p = p->pNext) if (p->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) { code = ((VkShaderModuleCreateInfo *)p)->pCode; size = ((VkShaderModuleCreateInfo *)p)->codeSize; }
+        for (unsigned i = 0; i < 4096 && !code; i++) if (modules[i].m && modules[i].m == c->pStages[s].module) { code = modules[i].code; size = modules[i].size; }
+        HiLogPrint(3, 6, 0xD001400, "mshvk", "pipeline refused: %{public}d, stage %{public}x, flags %{public}x, %{public}d bytes, chain %{public}d", r, c->pStages[s].stage, c->flags, (int)size, c->pNext ? (int)((VkBaseInStructure *)c->pNext)->sType : 0);
+        char name[40]; snprintf(name, sizeof name, "/data/refused-%02u.spv", count++);
+        int f = code ? open(name, O_CREAT | O_WRONLY | O_TRUNC, 0644) : -1; if (f >= 0) { write(f, code, size); close(f); }
+    }
+    return r;
+}
+
 static void *own(const char *name) {
     static const struct { const char *name; void *f; } all[] = {
         {"vkGetInstanceProcAddr", vk_icdGetInstanceProcAddr}, {"vkGetDeviceProcAddr", device_function},
         {"vkEnumerateDeviceExtensionProperties", extensions}, {"vkCreateDevice", create_device},
         {"vkGetDeviceQueue", get_queue}, {"vkGetDeviceQueue2", get_queue2}, {"vkCreateSemaphore", create_semaphore}, {"vkCreateFence", create_fence},
+        {"vkCreateShaderModule", create_module}, {"vkCreateGraphicsPipelines", create_pipelines},
         {"vkImportSemaphoreFdKHR", import_semaphore}, {"vkGetSemaphoreFdKHR", semaphore_file},
         {"vkImportFenceFdKHR", import_fence}, {"vkGetFenceFdKHR", fence_file},
         {"vkGetPhysicalDeviceExternalSemaphoreProperties", semaphore_properties}, {"vkGetPhysicalDeviceExternalSemaphorePropertiesKHR", semaphore_properties},
