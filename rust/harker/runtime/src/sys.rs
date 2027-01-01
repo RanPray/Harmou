@@ -1,6 +1,6 @@
 //! The calls that Harker answers in the place of Android's kernel: those with a path, those about who the process is,
 //! the start of another program, and those that could switch off the signal all of this arrives by.
-use crate::{elf, shared};
+use crate::{binder, elf, shared};
 use crate::kernel::*;
 use crate::{me, me_mut, BASE, SPAN};
 use harker::path::{inside, resolve, Buf, MAX};
@@ -9,7 +9,7 @@ const SIGSYS: u64 = 31;
 const SIGSYS_BIT: u64 = 1 << (SIGSYS - 1);
 
 /// Sorted, for the filter.
-const OURS: [u64; 72] = [
+const OURS: [u64; 74] = [
     GETCWD, MKNODAT, MKDIRAT, UNLINKAT, SYMLINKAT, LINKAT, RENAMEAT, STATFS, TRUNCATE, FACCESSAT, CHDIR, FCHMODAT, FCHOWNAT, FCHOWN, OPENAT,
     READLINKAT, NEWFSTATAT, UTIMENSAT, SIGACTION, SIGPROCMASK,
     143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, BIND, CONNECT, SENDTO, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
@@ -19,11 +19,13 @@ const OURS: [u64; 72] = [
     39, 40, 41, 51, 97, 268, 90, 91, 112, 161, 162, 170, REBOOT,
     // who goes first
     119, 140, 274,
-    GETPID, GETPPID, KILL, TGKILL,
+    GETPID, GETPPID, KILL, 130, TGKILL, SET_TID_ADDRESS,
 ];
 
 #[repr(C)]
 struct Step { code: u16, yes: u8, no: u8, value: u32 }
+/// Private, and without room set aside.
+const BINDER_MAP: u32 = 0x4002;
 
 /// From now on, and in every program started from here, `OURS` raise SIGSYS unless Harker itself makes them.
 pub fn filter() -> i64 {
@@ -33,16 +35,37 @@ pub fn filter() -> i64 {
     const ANSWER: u16 = 0x06;
     const ALLOW: u32 = 0x7fff_0000;
     const TRAP: u32 = 0x0003_0000;
+    const AND: u16 = 0x54;
     const N: usize = OURS.len();
-    let mut f: [Step; N + 8] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
-    f[0] = Step { code: LOAD, yes: 0, no: 0, value: 0 };
-    for (i, n) in OURS.iter().enumerate() { f[1 + i] = Step { code: EQUAL, yes: (N - i) as u8, no: 0, value: *n as u32 }; }
-    // f[N + 1] allows all others. Then: where does the call come from?
-    f[N + 2] = Step { code: LOAD, yes: 0, no: 0, value: 12 };
-    f[N + 3] = Step { code: EQUAL, yes: 0, no: 3, value: (BASE >> 32) as u32 };
-    f[N + 4] = Step { code: LOAD, yes: 0, no: 0, value: 8 };
-    f[N + 5] = Step { code: AT_LEAST, yes: 1, no: 0, value: SPAN as u32 };
-    f[N + 7] = Step { code: ANSWER, yes: 0, no: 0, value: TRAP };
+    let mut f: [Step; N + 20] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
+    let mut at = 0;
+    let mut step = |code: u16, value: u32, to: usize| { f[at] = Step { code, yes: if to > 0 { (to - at - 1) as u8 } else { 0 }, no: 0, value }; at += 1; };
+    // Where the parts begin: these are looked at further, and this finds out where a call comes from.
+    const IOCTLS: usize = N + 4;
+    const MAPS: usize = IOCTLS + 5;
+    const ORIGIN: usize = MAPS + 3;
+    step(LOAD, 0, 0);
+    for n in OURS { step(EQUAL, n as u32, ORIGIN); }
+    step(EQUAL, IOCTL as u32, IOCTLS);
+    step(EQUAL, MMAP as u32, MAPS);
+    step(ANSWER, ALLOW, 0);
+    // Only the letters of binder and of the access tokens, so that the GPU's requests cost nothing.
+    step(LOAD, 24, 0);
+    step(AND, 0xff00, 0);
+    step(EQUAL, (b'b' as u32) << 8, ORIGIN);
+    step(EQUAL, (b'A' as u32) << 8, ORIGIN);
+    step(ANSWER, ALLOW, 0);
+    // Only the way in which binder's users map it.
+    step(LOAD, 40, 0);
+    step(EQUAL, BINDER_MAP, ORIGIN);
+    step(ANSWER, ALLOW, 0);
+    step(LOAD, 12, 0);
+    step(EQUAL, (BASE >> 32) as u32, ORIGIN + 3);
+    step(ANSWER, TRAP, 0);
+    step(LOAD, 8, 0);
+    step(AT_LEAST, SPAN as u32, ORIGIN + 1 + 5);
+    step(ANSWER, ALLOW, 0);
+    step(ANSWER, TRAP, 0);
     #[repr(C)]
     struct Program { len: u16, steps: *const Step }
     let p = Program { len: f.len() as u16, steps: f.as_ptr() };
@@ -80,8 +103,9 @@ unsafe extern "C" fn on_call(_: i32, info: *const i32, c: &mut Context) {
 }
 
 /// The mask that holds after this signal is the one in its frame. SIGSYS stays out of it: blocked, it would end the process.
-unsafe fn mask(now: &mut u64, [how, new, old, size, ..]: [u64; 6]) -> i64 {
-    if size != 8 || new != 0 && how > 2 { return -22; }
+unsafe fn mask(now: &mut u64, a @ [how, new, old, size, ..]: [u64; 6]) -> i64 {
+    // So a program asks whether memory can be read: the kernel knows.
+    if size != 8 || new != 0 && how > 2 { return call(SIGPROCMASK, a); }
     let was = *now;
     if new != 0 {
         let mut set = 0u64;
@@ -92,20 +116,19 @@ unsafe fn mask(now: &mut u64, [how, new, old, size, ..]: [u64; 6]) -> i64 {
     0
 }
 
-/// Memory of the program, which may not be there: the kernel looks, by way of a pipe.
+/// Memory of the program. Bad addresses of the first page are told as such; any other bad one ends the program here,
+/// where Linux would answer EFAULT: asking the kernel each time cost six calls.
 fn copy(from: u64, to: u64, len: usize) -> bool {
-    let mut ends = [0i32; 2];
-    if call(59, [ends.as_mut_ptr() as u64, 0o2000000, 0, 0, 0, 0]) != 0 { return false; }
-    let good = call(WRITE_, [ends[1] as u64, from, len as u64, 0, 0, 0]) == len as i64 && call(63, [ends[0] as u64, to, len as u64, 0, 0, 0]) == len as i64;
-    for e in ends { call(CLOSE, [e as u64, 0, 0, 0, 0, 0]); }
-    good
+    if from < 4096 || to < 4096 { return false; }
+    unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, len); }
+    true
 }
-fn copy_in<T: Copy>(from: u64, to: &mut T) -> bool { copy(from, to as *mut T as u64, size_of::<T>()) }
-fn copy_out<T: Copy>(to: u64, from: &T) -> bool { copy(from as *const T as u64, to, size_of::<T>()) }
+unsafe fn copy_in<T: Copy>(from: u64, to: &mut T) -> bool { copy(from, to as *mut T as u64, size_of::<T>()) }
+unsafe fn copy_out<T: Copy>(to: u64, from: &T) -> bool { copy(from as *const T as u64, to, size_of::<T>()) }
 
-/// A path the program gives, checked by the kernel first: it answers EFAULT for what is no memory of the program.
+/// A path the program gives.
 unsafe fn given(p: u64) -> Result<&'static [u8], i64> {
-    if p == 0 || call(FACCESSAT, [AT_CWD, p, 0, 0, 0, 0]) == EFAULT { return Err(EFAULT); }
+    if p < 4096 { return Err(EFAULT); }
     Ok(text(p))
 }
 
@@ -162,6 +185,13 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
                 out.add(me().root).and(out.add(b"/../kmsg.log")).map_err(|e| -(e as i64))?;
                 return Ok(call(OPENAT, [AT_CWD, out.zero() as u64, 0o2101 | a[2] & 0o2000000, 0o600, 0, 0]));
             }
+            match inside(me().root, out.get()) {
+                Some(b"/dev/binder") => return Ok(binder::open(0, a[2])),
+                Some(b"/dev/hwbinder") => return Ok(binder::open(1, a[2])),
+                Some(b"/dev/vndbinder") => return Ok(binder::open(2, a[2])),
+                Some(b"/dev/access_token_id") => return Ok(call(MEMFD, [c"access_token".as_ptr() as u64, (a[2] >> 19 & 1), 0, 0, 0, 0])),
+                _ => {}
+            }
             // The settings of Android's kernel are not HarmonyOS' to change.
             if out.get().starts_with(b"/proc/sys/") && a[2] & 3 != 0 { return Ok(call(OPENAT, [AT_CWD, c"/dev/null".as_ptr() as u64, a[2] & 0o2000003, 0, 0, 0])); }
             call(OPENAT, [AT_CWD, out.zero() as u64, a[2], a[3], 0, 0])
@@ -214,8 +244,12 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             label(n, out.zero() as u64, a)
         }
         7 | 10 => if given(a[1])?.starts_with(b"security.") { label(n, a[0], a) } else { call(n, a) },
-        GETPID | GETPPID => shared::seen(call(n, a)),
-        KILL | TGKILL => call(n, [shared::real(a[0] as i32 as i64) as u64, a[1], a[2], 0, 0, 0]),
+        // The C library keeps what set_tid_address answers as the process' number.
+        GETPID | GETPPID | SET_TID_ADDRESS => shared::seen(call(n, a)),
+        KILL | 130 => call(n, [shared::real(a[0] as i32 as i64) as u64, a[1], 0, 0, 0, 0]),
+        TGKILL => call(n, [shared::real(a[0] as i32 as i64) as u64, shared::real(a[1] as i32 as i64) as u64, a[2], 0, 0, 0]),
+        IOCTL => binder::ioctl(a[0], a[1] as u32, a[2]).unwrap_or_else(|| call(n, a)),
+        MMAP => binder::mmap(a).unwrap_or_else(|| call(n, a)),
         // shortcut: nothing is mounted and no process gets a root or a room of its own; apps of HarmonyOS need that.
         39 | 40 | 41 | 97 | 268 => 0,
         51 => { place(AT_CWD, given(a[0])?, true, &mut out, &mut rest)?; call(FACCESSAT, [AT_CWD, out.zero() as u64, 0, 0, 0, 0]) }

@@ -1,23 +1,45 @@
-//! What all programs of one HarmonyOS have in common: a file beside its root, mapped at the same place in each of them.
+//! What all programs of one HarmonyOS have in common: a file beside its root, mapped at the same place in each of them,
+//! so that an address in it means the same to all.
+//! shortcut: Android writes the file's changed pages to its storage now and then; memory without a file would not.
 use crate::kernel::*;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use crate::me_mut;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 use harker::path::Buf;
 
-const AT: u64 = 0x21_0000_0000;
-const SIZE: u64 = 1 << 16;
+pub const AT: u64 = 0x21_0000_0000;
+/// Rooms for each kind of thing begin after the head, and after them what processes receive.
+pub const ROOM: u64 = 64 << 20;
+pub const KINDS: u64 = 7;
+pub const DATA: u64 = ROOM * (1 + KINDS);
+pub const PROCS: usize = 512;
+/// How much one process can have received and not yet given back.
+pub const BUFFER: u64 = 4 << 20;
+const SIZE: u64 = DATA + PROCS as u64 * BUFFER;
+const TASKS: usize = 8192;
+
+/// Who a process is for HarmonyOS. It outlives the start of another program in the process.
+#[repr(C)]
+pub struct Task { pub pid: AtomicU32, pub ids: [u32; 6], pub token: u64, pub first_token: u64 }
 
 #[repr(C)]
 pub struct Shared {
     /// The process that HarmonyOS knows as number 1, as Android numbers it.
     pub init: AtomicU32,
+    /// Tells this start of HarmonyOS from others.
+    pub mark: AtomicU64,
+    pub lock: Lock,
+    tasks: [Task; TASKS],
+    pub binder: crate::binder::Space,
 }
 
 static mut THERE: bool = false;
 
+#[inline(always)]
 pub fn get() -> Option<&'static Shared> { unsafe { THERE.then(|| &*(AT as *const Shared)) } }
 
 /// `first`: HarmonyOS starts with this program, and finds nothing of the last time.
 pub unsafe fn attach(root: &[u8], first: bool) {
+    const { assert!(size_of::<Shared>() as u64 <= ROOM) }
     let mut b = Buf::new();
     if b.add(root).is_err() || b.add(b"/../shared").is_err() { return; }
     let path = b.zero() as u64;
@@ -25,7 +47,7 @@ pub unsafe fn attach(root: &[u8], first: bool) {
     if first { call(UNLINKAT, [AT_CWD, path, 0, 0, 0, 0]); }
     let fd = call(OPENAT, [AT_CWD, path, 0o2000002 | if first { 0o300 } else { 0 }, 0o600, 0, 0]);
     if fd < 0 { if first { die(b"harker: no memory for all", fd); } return; }
-    if first { call(46, [fd as u64, SIZE, 0, 0, 0, 0]); }
+    if first { call(FTRUNCATE, [fd as u64, SIZE, 0, 0, 0, 0]); }
     let r = map(AT, SIZE, READ | WRITE, SHARED | FIXED_NOREPLACE, fd, 0);
     call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
     match r {
@@ -33,9 +55,152 @@ pub unsafe fn attach(root: &[u8], first: bool) {
         Ok(_) => die(b"harker: the place of the memory for all is taken", 0),
         Err(e) => die(b"harker: no memory for all", e),
     }
-    if first { get().unwrap().init.store(call(GETPID, [0; 6]) as u32, Relaxed); }
+    let s = get().unwrap();
+    let pid = own_pid();
+    if first {
+        let mut mark = 0u64;
+        call(GETRANDOM, [&mut mark as *mut _ as u64, 8, 0, 0, 0, 0]);
+        s.mark.store(mark | 1, Relaxed);
+        s.init.store(pid, Relaxed);
+        keeper(s);
+        keep_watch(s, pid);
+    } else if let Some(t) = task(pid) {
+        let m = me_mut();
+        (m.ids, m.token, m.first_token) = (t.ids, t.token, t.first_token);
+    }
+    note();
 }
+
+/// Opens the file again, to map a part of it elsewhere.
+pub fn open() -> i64 {
+    let mut b = Buf::new();
+    if b.add(crate::me().root).is_err() || b.add(b"/../shared").is_err() { return -36; }
+    call(OPENAT, [AT_CWD, b.zero() as u64, 0o2000002, 0, 0, 0])
+}
+
+/// This process' number. Kept in a page that is empty again in a child.
+pub fn own_pid() -> u32 {
+    static PAGE: AtomicU64 = AtomicU64::new(0);
+    let mut at = PAGE.load(Acquire);
+    if at == 0 {
+        let Ok(new) = map(0, 4096, READ | WRITE, PRIVATE | ANONYMOUS, -1, 0) else { return call(GETPID, [0; 6]) as u32 };
+        call(233, [new, 4096, 18, 0, 0, 0]);
+        at = match PAGE.compare_exchange(0, new, AcqRel, Acquire) { Ok(_) => new, Err(other) => { call(MUNMAP, [new, 4096, 0, 0, 0, 0]); other } };
+    }
+    let kept = unsafe { &*(at as *const AtomicU32) };
+    match kept.load(Relaxed) { 0 => { let p = call(GETPID, [0; 6]) as u32; kept.store(p, Relaxed); p } p => p }
+}
+
+/// Tells the others who this process is.
+pub fn note() {
+    let Some(s) = get() else { return };
+    let pid = own_pid();
+    let m = crate::me();
+    unsafe {
+        let t = &s.tasks[pid as usize % TASKS] as *const Task as *mut Task;
+        (*t).pid.store(0, Release);
+        ((*t).ids, (*t).token, (*t).first_token) = (m.ids, m.token, m.first_token);
+        (*t).pid.store(pid, Release);
+    }
+}
+
+/// None: a child that has said nothing yet, which still is who its parent is, or no program of HarmonyOS.
+pub fn task(pid: u32) -> Option<&'static Task> { get().map(|s| &s.tasks[pid as usize % TASKS]).filter(|t| pid != 0 && t.pid.load(Acquire) == pid) }
 
 /// A process' number as HarmonyOS knows it, and back.
 pub fn seen(pid: i64) -> i64 { if pid > 0 && get().is_some_and(|s| s.init.load(Relaxed) as i64 == pid) { 1 } else { pid } }
 pub fn real(pid: i64) -> i64 { match get() { Some(s) if pid == 1 => s.init.load(Relaxed) as i64, _ => pid } }
+
+/// Held by a process, whose number is in it; the top bit says that others sleep.
+/// shortcut: a signal's handler that comes while it is held and wants it too waits for itself; hold signals back if that is seen.
+#[repr(C)]
+pub struct Lock(AtomicU32);
+const SLEEPERS: u32 = 1 << 31;
+
+pub fn wait(word: &AtomicU32, while_it_is: u32, nanos: Option<u64>) -> i64 {
+    let time = nanos.map(|n| [n / 1_000_000_000, n % 1_000_000_000]);
+    call(FUTEX, [word as *const _ as u64, 0, while_it_is as u64, time.as_ref().map_or(0, |t| t.as_ptr() as u64), 0, 0])
+}
+pub fn wake(word: &AtomicU32, how_many: u32) { call(FUTEX, [word as *const _ as u64, 1, how_many as u64, 0, 0, 0]); }
+
+impl Lock {
+    pub fn lock(&self) {
+        let mut mine = own_pid();
+        let mut tries = 0;
+        loop {
+            let Err(now) = self.0.compare_exchange_weak(0, mine, Acquire, Relaxed) else { return };
+            tries += 1;
+            if tries < 100 || now == 0 { core::hint::spin_loop(); continue; }
+            if now & SLEEPERS == 0 && self.0.compare_exchange(now, now | SLEEPERS, Relaxed, Relaxed).is_err() { continue; }
+            // Who has slept wakes the next, as only one is woken.
+            mine |= SLEEPERS;
+            let held = now | SLEEPERS;
+            if wait(&self.0, held, Some(20_000_000)) == -110 && call(KILL, [(now & !SLEEPERS) as u64, 0, 0, 0, 0, 0]) == -3
+                // Its holder was killed.
+                && self.0.compare_exchange(held, mine, Acquire, Relaxed).is_ok() { return; }
+        }
+    }
+    pub fn unlock(&self) { if self.0.swap(0, Release) & SLEEPERS != 0 { wake(&self.0, 1); } }
+}
+
+/// The name of a socket without a file, which only programs of this start know.
+pub fn socket_name(s: &Shared, what: u8, of: u32) -> ([u8; 32], u64) {
+    let mut n = [0u8; 32];
+    n[0] = 1;
+    n[3..11].copy_from_slice(b"harker-\0");
+    n[10] = what;
+    let v = s.mark.load(Relaxed);
+    for (i, c) in n[11..27].iter_mut().enumerate() { *c = b"0123456789abcdef"[(v >> (60 - 4 * i)) as usize & 15]; }
+    n[27..31].copy_from_slice(&of.to_ne_bytes());
+    (n, 31)
+}
+
+/// Asks the keeper to tell when this process ends.
+pub fn keep_watch(s: &Shared, pid: u32) {
+    let fd = call(SOCKET, [1, 0o2000002, 0, 0, 0, 0]);
+    if fd < 0 { return; }
+    let (name, len) = socket_name(s, b'k', 0);
+    if call(SENDTO, [fd as u64, &pid as *const _ as u64, 4, 0, name.as_ptr() as u64, len]) != 4 { say(b"harker: the keeper does not answer\n"); }
+    call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
+}
+
+/// A process beside init that does what Linux does for its own binder: it notices when a process ends.
+unsafe fn keeper(s: &'static Shared) {
+    let socket = call(SOCKET, [1, 0o2000002, 0, 0, 0, 0]);
+    let (name, len) = socket_name(s, b'k', 0);
+    let e = call(BIND, [socket as u64, name.as_ptr() as u64, len, 0, 0, 0]);
+    if e != 0 { die(b"harker: no keeper", e); }
+    // Twice, so that it is no child of init's.
+    let child = call(CLONE, [17, 0, 0, 0, 0, 0]);
+    if child != 0 { call(260, [child as u64, 0, 0, 0, 0, 0]); call(CLOSE, [socket as u64, 0, 0, 0, 0, 0]); return; }
+    if call(CLONE, [17, 0, 0, 0, 0, 0]) != 0 { exit(0); }
+    call(PRCTL, [15, c"harker-keeper".as_ptr() as u64, 0, 0, 0, 0]);
+    let init = s.init.load(Relaxed);
+    let epoll = call(20, [0o2000000, 0, 0, 0, 0, 0]) as u64;
+    let add = |fd: i64, what: u64| { let e = [1u64, what]; call(21, [epoll, 1, fd as u64, e.as_ptr() as u64, 0, 0]) };
+    add(socket, 0);
+    // Without pidfd (before Linux 5.3) the processes are asked in turn.
+    let mut asked = [0u32; PROCS];
+    let mut any = false;
+    loop {
+        let mut events = [[0u64; 2]; 16];
+        let n = call(22, [epoll, events.as_mut_ptr() as u64, 16, if any { 300 } else { u64::MAX }, 0, 8]);
+        for e in &events[..n.max(0) as usize] {
+            if e[1] == 0 {
+                let mut pid = 0u32;
+                if call(RECVFROM, [socket as u64, &mut pid as *mut _ as u64, 4, 0, 0, 0]) != 4 || pid == 0 { continue; }
+                match call(434, [pid as u64, 0, 0, 0, 0, 0]) {
+                    -38 | EPERM => if let Some(a) = asked.iter_mut().find(|a| **a == 0) { *a = pid; any = true; },
+                    fd if fd < 0 => crate::binder::ended(s, pid),
+                    fd => { add(fd, (pid as u64) << 32 | fd as u64); }
+                }
+            } else {
+                call(CLOSE, [e[1] & 0xffff_ffff, 0, 0, 0, 0, 0]);
+                let pid = (e[1] >> 32) as u32;
+                if pid == init { exit(0); }
+                crate::binder::ended(s, pid);
+            }
+        }
+        if any { for a in asked.iter_mut().filter(|a| **a != 0) { if call(KILL, [*a as u64, 0, 0, 0, 0, 0]) == -3 { crate::binder::ended(s, *a); *a = 0; } } }
+    }
+}

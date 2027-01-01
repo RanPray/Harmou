@@ -76,6 +76,9 @@ same '/bin/nothing; echo $?' $'sh: /bin/nothing: not found\n127'
 same 'for i in $(seq 1 200); do /bin/true || echo bad; done; echo done' done
 same 'echo a word > /dev/kmsg' ''
 [[ "$(cat "$t/kmsg.log")" == "a word" ]] || { echo "FAILED: the kernel's log"; failed=1; }
+musl-gcc -O1 -o "$root/bin/init" "$(dirname "$0")/binder.c" -lpthread
+got=$(timeout -s KILL 60 "$harker" "$root" /bin/init init) || failed=1
+if [[ "$got" == $'call and answer\nthe caller\'s number\none-way\na file\nan object called back\nnews of its end\n32000 calls from 16 threads\na dead manager' ]]; then echo "ok: binder"; else printf 'FAILED: binder\n%s\n' "$got"; failed=1; fi
 "$harker" --self-test "$t"
 if [[ -e "$t/harker-self-test" ]]; then echo "FAILED: the self-test left its file"; failed=1; fi
 time PATH=/bin "$harker" "$root" /bin/sh sh -c 'for i in $(seq 1 500); do /bin/true; done'
