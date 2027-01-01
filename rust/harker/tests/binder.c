@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +88,7 @@ static void serve(void) {
 static u32 call(u32 code, void *data, u64 size, u64 *offs, u64 osize) { struct tr t; u32 r = say(C_TR, message(0, code, 0, data, size, offs, osize), &t); CHECK(r == R_REPLY); u32 v = *(u32 *)t.data; done(t.data); return v; }
 static void *caller(void *p) { for (u32 i = 0; i < 2000; i++) CHECK(call(1, &i, 4, 0, 0) == i + 1); return p; }
 static void *worker(void *p) { serve(); return p; }
+static int small(void *n) { return (int)(long)n; }
 int main(void) {
     setvbuf(stdout, 0, _IOLBF, 0);
     CHECK(getpid() == 1);
@@ -97,6 +99,11 @@ int main(void) {
         char b, room[CMSG_SPACE(sizeof c)] __attribute__((aligned(8))); struct iovec v = {&b, 1}; struct msghdr m = {.msg_iov = &v, .msg_iovlen = 1, .msg_control = room, .msg_controllen = sizeof room};
         CHECK(wait(&st) == child && !st && recvmsg(s[0], &m, 0) == 1 && CMSG_FIRSTHDR(&m)); memcpy(&c, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof c);
         CHECK(c.pid == child && c.uid == 30 && c.gid == 7);
+    }
+    { /* children with rooms of their own, which an app may not make: on a stack of their own, and as fork */
+        static char stack[65536] __attribute__((aligned(16))); int st;
+        CHECK(clone(small, stack + sizeof stack, CLONE_NEWPID | CLONE_NEWNS | SIGCHLD, (void *)33) > 0 && wait(&st) > 0 && WEXITSTATUS(st) == 33);
+        long child = syscall(SYS_clone, CLONE_NEWNET | CLONE_NEWPID | SIGCHLD, 0, 0, 0, 0); if (!child) _exit(34); CHECK(child > 0 && wait(&st) == child && WEXITSTATUS(st) == 34);
     }
     { /* shared memory as HarmonyOS makes it */
         int m = open("/dev/ashmem", O_RDWR | O_CLOEXEC); struct stat st; CHECK(m >= 0 && !fstat(m, &st) && S_ISCHR(st.st_mode) && !ioctl(m, _IOW(0x77, 3, size_t), 8192) && ioctl(m, _IO(0x77, 4)) == 8192); close(m);

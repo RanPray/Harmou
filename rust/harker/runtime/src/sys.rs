@@ -29,6 +29,8 @@ const RIGHTS: [u64; 8] = [8, 22, 23, 24, 27, 28, 35, 47];
 struct Step { code: u16, yes: u8, no: u8, value: u32 }
 /// The ioctls answered here: of binder, the access tokens, ashmem, files that are sealed, the signing of code, and input.
 const LETTERS: [u8; 6] = [b'b', b'A', 0x77, b'f', b'k', b'E'];
+/// The rooms of its own that clone can give a child: for mounts, groups, names, memory, users, processes and the network.
+const ROOMS: u64 = 0x7e02_0000;
 /// Private, and without room set aside.
 const BINDER_MAP: u32 = 0x4002;
 
@@ -42,19 +44,21 @@ pub fn filter() -> i64 {
     const TRAP: u32 = 0x0003_0000;
     const AND: u16 = 0x54;
     const N: usize = OURS.len();
-    let mut f: [Step; N + 21 + LETTERS.len() + RIGHTS.len()] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
+    let mut f: [Step; N + 25 + LETTERS.len() + RIGHTS.len()] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
     let mut at = 0;
     let mut step = |code: u16, value: u32, to: usize| { f[at] = Step { code, yes: if to > 0 { (to - at - 1) as u8 } else { 0 }, no: 0, value }; at += 1; };
     // Where the parts begin: these are looked at further, and this finds out where a call comes from.
-    const IOCTLS: usize = N + 5;
+    const IOCTLS: usize = N + 6;
     const MAPS: usize = IOCTLS + 3 + LETTERS.len();
     const ASKS: usize = MAPS + 3;
-    const ORIGIN: usize = ASKS + 2 + RIGHTS.len();
+    const CLONES: usize = ASKS + 2 + RIGHTS.len();
+    const ORIGIN: usize = CLONES + 3;
     step(LOAD, 0, 0);
     for n in OURS { step(EQUAL, n as u32, ORIGIN); }
     step(EQUAL, IOCTL as u32, IOCTLS);
     step(EQUAL, MMAP as u32, MAPS);
     step(EQUAL, PRCTL as u32, ASKS);
+    step(EQUAL, CLONE as u32, CLONES);
     step(ANSWER, ALLOW, 0);
     // Only some letters, so that the GPU's requests cost nothing.
     step(LOAD, 24, 0);
@@ -68,6 +72,10 @@ pub fn filter() -> i64 {
     step(LOAD, 16, 0);
     for what in RIGHTS { step(EQUAL, what as u32, ORIGIN); }
     step(ANSWER, ALLOW, 0);
+    // Only where the child is to have rooms of its own.
+    step(LOAD, 16, 0);
+    step(AND, ROOMS as u32, 0);
+    step(EQUAL, 0, ORIGIN + 5);
     step(LOAD, 12, 0);
     step(EQUAL, (BASE >> 32) as u32, ORIGIN + 3);
     step(ANSWER, TRAP, 0);
@@ -106,6 +114,16 @@ unsafe extern "C" fn on_call(_: i32, info: *const i32, c: &mut Context) {
     if c.pc.wrapping_sub(BASE) < SPAN {
         // Android's own filter refused a call that Harker passed on.
         c.x[0] = ENOSYS as u64;
+        return;
+    }
+    if c.x[8] == CLONE {
+        // An app may make none of them, so the same call is made again without. shortcut: a child that begins on another
+        // stack shares the mounts until it asks for its own, as appspawn's do; upgrade when a program mounts before that.
+        let flags = c.x[0];
+        c.x[0] &= !ROOMS;
+        if c.x[1] != 0 { c.pc -= 4; return; }
+        c.x[0] = call(CLONE, [c.x[0], 0, c.x[2], c.x[3], c.x[4], 0]) as u64;
+        if c.x[0] == 0 && flags & 0x2_0000 != 0 { let _ = mounted::unshare(); }
         return;
     }
     let a = [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]];
