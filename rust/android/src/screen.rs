@@ -380,7 +380,7 @@ pub fn test_pattern(width: u32, height: u32) -> std::io::Result<()> {
         let mut d = Description { w: width, h: height, layers: 1, format: 1, usage: 0x30 | 0x100 | 0x800, ..Default::default() };
         let mut raw = std::ptr::null_mut();
         let mut bits = std::ptr::null_mut();
-        let check = |status| if status == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(-status)) };
+        let check = |status: c_int| if status == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(-status)) };
         unsafe { check(AHardwareBuffer_allocate(&d, &mut raw))?; }
         let buffer = Arc::new(Buffer(raw));
         let mut fence = -1;
