@@ -44,6 +44,8 @@ extern "C" {
     fn ASurfaceTransaction_setBufferAlpha(t: Raw, s: Raw, v: f32);
     fn ASurfaceTransaction_setColor(t: Raw, s: Raw, r: f32, g: f32, b: f32, a: f32, space: i32);
     fn ASurfaceTransaction_setOnComplete(t: Raw, data: Raw, f: extern "C" fn(Raw, Raw));
+    fn ASurfaceTransactionStats_getASurfaceControls(stats: Raw, controls: *mut *mut Raw, len: *mut usize);
+    fn ASurfaceTransactionStats_releaseASurfaceControls(controls: *mut Raw);
     fn ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats: Raw, s: Raw) -> c_int;
     fn AChoreographer_getInstance() -> Raw;
     fn AChoreographer_postFrameCallback64(c: Raw, f: extern "C" fn(i64, Raw), data: Raw);
@@ -214,22 +216,44 @@ pub fn set_window(native: Option<Raw>) {
     if let Some(w) = w.as_mut() { let last = s.last.lock().unwrap().clone(); put(w, &last, vec![], None); }
 }
 
-struct Flight { display: Option<(Arc<OwnedFd>, u64)>, surfaces: Vec<Arc<Surface>>, _before: Vec<Arc<Buffer>> }
+struct Flight {
+    display: Option<(Arc<OwnedFd>, u64)>,
+    // Hold each displaced buffer and its layer until the transaction completes.
+    before: Vec<(Arc<Surface>, Arc<Buffer>)>,
+}
 
 fn shown(display: &OwnedFd, number: u64) { let mut m = Message::new(what::SHOWN); m.head.number = number; m.send(display, &[]); }
 
 /// Android has shown a picture: what it replaced is free, once the panel has let go of it.
 extern "C" fn complete(flight: Raw, stats: Raw) {
     let f = unsafe { Box::from_raw(flight as *mut Flight) };
-    for s in &f.surfaces {
-        let fd = unsafe { ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, s.0) };
-        if fd >= 0 {
-            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-            let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            unsafe { libc::poll(&mut p, 1, 100); }
-        }
+    let fences = release_fences(stats, &f.before);
+    for fd in fences {
+        let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        unsafe { libc::poll(&mut p, 1, 100); }
     }
     if let Some((d, n)) = &f.display { shown(d, *n); }
+}
+
+fn release_fences(stats: Raw, before: &[(Arc<Surface>, Arc<Buffer>)]) -> Vec<OwnedFd> {
+    if before.is_empty() || stats.is_null() { return Vec::new(); }
+    let mut controls: *mut Raw = std::ptr::null_mut();
+    let mut len = 0;
+    unsafe {
+        ASurfaceTransactionStats_getASurfaceControls(stats, &mut controls, &mut len);
+        if controls.is_null() { return Vec::new(); }
+        // AOSP aborts if a fence is queried for a layer omitted from these completion stats.
+        let reported = std::slice::from_raw_parts(controls, len);
+        let fences = before.iter()
+            .filter(|(surface, _)| reported.contains(&surface.0))
+            .filter_map(|(surface, _)| {
+                let fd = ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, surface.0);
+                (fd >= 0).then(|| OwnedFd::from_raw_fd(fd))
+            })
+            .collect();
+        ASurfaceTransactionStats_releaseASurfaceControls(controls);
+        fences
+    }
 }
 
 fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
@@ -258,7 +282,7 @@ fn put(w: &mut Window, layers: &[Layer], fds: Vec<OwnedFd>, display: Option<(Arc
                 if let Some(b) = w.shown[i].take() {
                     ASurfaceTransaction_setVisibility(t, s, 0);
                     ASurfaceTransaction_setBuffer(t, s, std::ptr::null_mut(), -1);
-                    before.push(b);
+                    before.push((Arc::clone(surface), b));
                 }
                 continue;
             };
@@ -281,9 +305,11 @@ fn put(w: &mut Window, layers: &[Layer], fds: Vec<OwnedFd>, display: Option<(Arc
                     ASurfaceTransaction_setColor(t, s, c[0], c[1], c[2], l.alpha, 0);
                 }
             }
-            before.extend(std::mem::replace(&mut w.shown[i], picture));
+            if let Some(previous) = std::mem::replace(&mut w.shown[i], picture) {
+                before.push((Arc::clone(surface), previous));
+            }
         }
-        let flight = Box::new(Flight { display, surfaces: w.layers.clone(), _before: before });
+        let flight = Box::new(Flight { display, before });
         ASurfaceTransaction_setOnComplete(t, Box::into_raw(flight).cast(), complete);
         ASurfaceTransaction_apply(t);
         ASurfaceTransaction_delete(t);

@@ -12,12 +12,13 @@
 | --- | --- | --- | --- |
 | Interface, all pages, 7 languages | yes | pictures of each page; the app itself in an Android 15 emulator | no |
 | Download of the firmware | yes | the address works from CI (curl); Android's own download was not tried | no |
-| Import, check and unpacking | yes | CI: a made-up package in the emulator; HUAWEI's real package whole, all sums right, in 76 s on ARM64 Linux | no |
-| Sharing of logs | yes | the ZIP's form only | no |
+| Import, check and unpacking | yes | CI: a made-up package in the emulator; HUAWEI's real package whole, all sums right, in 76 s on ARM64 Linux | r7 completed preparation in 98.7 s on the reported Xiaomi. |
+| Sharing of logs | yes | the ZIP's form only | r7 exported logs after the app relaunched. |
 | Harker's first part | yes | ARM64 Linux: HarmonyOS' own `sh`, `toybox`, `param` and `hilog` run from the real firmware (`harker/tests/harmony.sh`), and the cases of `guest.sh` | no |
 | HarmonyOS' init and services in Harker | yes | ARM64 Linux, real firmware: about 130 of its processes up together after 75 s, its apps registered (`bms.main.bundles.ready`) | no |
 | Screen: memory for pictures and the composer, in Rust (`rust/drivers`) | yes | more than 500 pictures of HarmonyOS in a row, 720x1600. Seen in them: its status bar with the clock, and a small part of its first-start guide; the rest was black | no |
-| Start button, Android's side of the screen, touch | yes | compiled only | no |
+| Start button and Android compositor | yes | compiled | r7 produced the first 1280×2772 frame on Xiaomi 25053RT47C (Android 16, Adreno 825), then aborted in the release-fence callback. The fix needs a device retest. |
+| Touch in HarmonyOS | yes | compiled only | not verified |
 | Turnip and PanVK in the APK | built by `native.yml` | no | no |
 | Home screen | **no** | its home app and lock screen report ready (`bootevent.launcher.ready`), not seen in a picture yet | no |
 
@@ -68,8 +69,14 @@ bash rust/android/build-apk.sh --unsigned                         # an intermedi
 
 ## Next
 
-1. A result from a real phone: does r7 (versionCode 7, run 53180522257, shared 2027-01-02) open and start HarmonyOS, and with which driver; does it open at all (an early preview was black), does Harker's check pass, does the import end, does Settings, Test Harker run HarmonyOS' shell. The emulator test did not get the app into Arabic with Android's setting for one app's language; the phone's own language was not tried. Logs come from Settings, Share logs.
+1. Retest r9 over r7/r8 on the reported Xiaomi, keeping its prepared firmware. Press Start and verify that the app stays alive beyond the first compositor transaction. Record whether the whole screen and touch work separately. If it exits or stays black, export Settings → Share logs again.
 2. The home screen in CI. render_service draws with Mesa's lavapipe (`harker/tests/lavapipe.sh`, `lavapipe.c`). On the first start HarmonyOS installs its apps (all succeed since aef41b4), activates user 100 and has appspawn start `com.ohos.sceneboard` in a room of its own; a child goes on with the binder its parent opened (`child` in `binder.rs`), though appspawn must not open it at all: an app would keep appspawn's identity. HarmonyOS' libraries tell appspawn by `/proc/self/cmdline`, which therefore shows a program its own words (`own_words`). Pictures come as `SHEET` lines in the firmware job's log and HarmonyOS' own log as `HILOG` lines (base64, xz). `lavapipe.c` also changes what lavapipe cannot take: it drops `ArrayStride 0` from shaders and lets each colour picture be read. That is for CI only; the phone's drivers come from `drivers/mesa`. A context manager is visible only from its next binder call on (`manages`), because samgr crashed once at its start. `[fault NAME]` in the commit message attaches gdb to that program and tells where it faults (`harker/tests/fault.py`). `[rounds N]` stops after N times 10 seconds, and `[look]` runs only `harker/tests/look.sh`, for questions about HarmonyOS' files.
 3. Speed: calls of HarmonyOS' C library go through a signal now. Rewriting them at install to jump into Harker saves that.
 4. Sound, network, sensors and the other devices of HarmonyOS. A notification that keeps the app alive in the background.
 5. Android's downloader cannot pause, so the app offers only cancel.
+
+### r7 crash at the first Android frame
+
+The r7 log export records import, a passing Harker self-test, guest readiness milestones and the first 1280×2772 frame. The Harmou process then received SIGABRT on a Binder thread. The abort message is `ASurfaceControl not found` in `ASurfaceTransactionStats_getPreviousReleaseFenceFd`. The standalone native-crash attachment is a different process and is not evidence for this failure.
+
+In r7, completion queried every preallocated layer, but Android provides stats only for layers it reports for that transaction. The r9 fix keeps each displaced buffer alive with its layer and queries a fence only if the callback's stats include that layer. It retains compositor completion and the existing fence wait before acknowledging the frame. No physical-device retest yet. This change addresses the host crash; the earlier partial-frame observation in the CI guest remains open.
