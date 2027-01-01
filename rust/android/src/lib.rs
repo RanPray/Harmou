@@ -196,7 +196,8 @@ impl App {
         self.stop = Arc::new(AtomicBool::new(false));
         let size = window.inner_size();
         let hz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60, |r| (r as i32 + 500) / 1000);
-        let s = harmony::Start { version: self.ui.version.clone(), zone: android::zone().unwrap_or("Etc/UTC".into()), size: (size.width, size.height), hz, dpi: (window.scale_factor() * 160.0) as i32 };
+        let turnip_debug = self.device.as_ref().and_then(|d| device::turnip_debug(d.gpu, &d.gpu_name));
+        let s = harmony::Start { version: self.ui.version.clone(), zone: android::zone().unwrap_or("Etc/UTC".into()), size: (size.width, size.height), hz, dpi: (window.scale_factor() * 160.0) as i32, turnip_debug };
         let (news, stop, dir, log, input) = (self.news.clone(), self.stop.clone(), self.harmony(), self.data.join("harker.log"), self.input.clone());
         std::thread::spawn(move || {
             let r = harmony::run(&dir, &log, &s, &input, &stop, &|n| { let _ = news.send_event(n); });

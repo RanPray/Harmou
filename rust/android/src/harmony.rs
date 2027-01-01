@@ -38,7 +38,7 @@ fn lay(dir: &Path, version: &str) -> io::Result<()> {
     fs::write(mark, version)
 }
 
-pub struct Start { pub version: String, pub zone: String, pub size: (u32, u32), pub hz: i32, pub dpi: i32 }
+pub struct Start { pub version: String, pub zone: String, pub size: (u32, u32), pub hz: i32, pub dpi: i32, pub turnip_debug: Option<&'static str> }
 
 /// Runs it until it ends or `stop` is set.
 pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop: &Arc<AtomicBool>, tell: &dyn Fn(News)) -> io::Result<()> {
@@ -48,12 +48,16 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
     screen::open(&root, s.size.0 as i32, s.size.1 as i32, s.hz, s.dpi)?;
     let kmsg = dir.join("kmsg.log");
     let _ = fs::remove_file(&kmsg);
-    let mut init = harker().ok_or(io::ErrorKind::NotFound)?
-        .arg(&root).args(["/system/bin/init", "init"])
+    let mut command = harker().ok_or(io::ErrorKind::NotFound)?;
+    command.arg(&root).args(["/system/bin/init", "init"])
         .env_clear().env("PATH", "/system/bin:/vendor/bin")
-        // A group of its own: what it sends to its group must not reach the app.
         .current_dir(&root).process_group(0)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(log)?).spawn()?;
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(log)?);
+    if let Some(mode) = s.turnip_debug {
+        command.env("TU_DEBUG", mode);
+        log::info!("HarmonyOS Turnip compatibility mode: {mode}");
+    }
+    let mut init = command.spawn()?;
     let (mut read, mut left, mut shown) = (0, String::new(), false);
     let end = loop {
         if let Some(s) = init.try_wait()? { break Err(io::Error::other(format!("init ended: {s}"))); }

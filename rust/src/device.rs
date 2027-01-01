@@ -9,6 +9,17 @@ pub const MIN_MEMORY: u64 = 4 << 30;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Gpu { Adreno, Mali, Other }
 
+/// Turnip's system-memory mode avoids corruption reported with Adreno 825 GMEM tiling.
+/// Scope it to the exact GPU; other Adreno and Mali devices keep their driver defaults.
+pub fn turnip_debug(gpu: Gpu, name: &str) -> Option<&'static str> {
+    if gpu != Gpu::Adreno { return None; }
+    let name = name.to_ascii_lowercase();
+    let normalized: String = name.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| *part != "tm")
+        .collect();
+    (normalized == "adreno825").then_some("sysmem")
+}
+
 /// Values read from the phone. An absent one does not pass its check.
 pub struct Device {
     pub chip: String,
@@ -50,6 +61,14 @@ pub fn checks(d: &Device) -> Vec<Check> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sysmem_is_scoped_to_adreno_825() {
+        assert_eq!(turnip_debug(Gpu::Adreno, "Adreno (TM) 825"), Some("sysmem"));
+        assert_eq!(turnip_debug(Gpu::Adreno, "Adreno825"), Some("sysmem"));
+        assert_eq!(turnip_debug(Gpu::Adreno, "Adreno (TM) 830"), None);
+        assert_eq!(turnip_debug(Gpu::Mali, "Adreno (TM) 825"), None);
+    }
 
     #[test]
     fn only_what_passes_is_called_good() {
