@@ -17,12 +17,25 @@ cat > "$t/hello.c" <<'C'
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 int setresuid(uid_t, uid_t, uid_t); int setresgid(gid_t, gid_t, gid_t); int getresuid(uid_t *, uid_t *, uid_t *);
 static _Thread_local double own = 1.5;
 static void *work(void *p) { own *= 2; struct stat s; *(int *)p = own == 3.0 && !stat("/etc/name", &s); return 0; }
+static int talk(const char *name) { /* to a socket that is a file */
+    struct sockaddr_un a = {AF_UNIX}; strcpy(a.sun_path, name); char b[9] = {0};
+    int s = socket(AF_UNIX, SOCK_STREAM, 0), t = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (bind(s, (void *)&a, sizeof a) || listen(s, 1) || connect(t, (void *)&a, sizeof a)) return errno;
+    int u = accept(s, 0, 0), g = socket(AF_UNIX, SOCK_DGRAM, 0), h = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (write(t, "hello", 5) != 5 || read(u, b, 8) != 5 || strcmp(b, "hello")) return 1000;
+    strcat(a.sun_path, "2"); if (bind(g, (void *)&a, sizeof a)) return errno;
+    return sendto(h, "x", 1, 0, (void *)&a, sizeof a) == 1 && read(g, b, 8) == 1 ? 0 : 1001;
+}
 int main(int c, char **v) {
+    if (c > 2 && v[1][0] == 's') { printf("%d ", talk(v[2])); fflush(stdout); return talk(v[2]) == EADDRINUSE ? 0 : 1; }
     if (c > 1 && v[1][0] == '@') { /* who the process is, and who what it starts is */
         uid_t r, e, s; int ok = !setresgid(7, 7, 7) && !setresuid(20, 30, 4000000000u) && !getresuid(&r, &e, &s);
         printf("%d %u %u %u %d %d ", ok, r, e, s, setuid(0), seteuid(20)); fflush(stdout);
@@ -54,6 +67,7 @@ same 'echo new > /data/file && mv /data/file /data/other && cat /data/other && l
 same 'mkdir -p /data/a/b && touch /data/a/b/c && ls /data/a/b' c
 same 'mkdir /data/own && chown 1000:2000 /data/own && stat -c "%u %g" /data/own && chown :3 /data/own && stat -c "%u %g" /data/own /etc/name; chown 1 /nothing || true' $'1000 2000\n1000 3\n0 0\nchown: /nothing: No such file or directory'
 same '/bin/hello argument; echo " $?"' '/bin/hello inside 8 1 argument word 7'
+same 'mkdir -p /data/a_folder_with_a_name_that_makes_the_whole_of_it_longer_than_a_socket_can_have && cd /data/a_folder*/ && /bin/hello s /data/a_folder*/sock && ls && test -S sock && echo socket' $'0 sock\nsock2\nsocket'
 same '/bin/hello @' '1 20 30 4000000000 -1 0 uid=20 gid=7'
 same 'cd /bin; ./hello; echo " $?"' '/bin/hello inside 8 1 - word 7'
 same '/bin/script one' 'script /bin/script one'

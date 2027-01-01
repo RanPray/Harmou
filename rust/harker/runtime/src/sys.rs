@@ -9,10 +9,10 @@ const SIGSYS: u64 = 31;
 const SIGSYS_BIT: u64 = 1 << (SIGSYS - 1);
 
 /// Sorted, for the filter.
-const OURS: [u64; 47] = [
+const OURS: [u64; 50] = [
     GETCWD, MKNODAT, MKDIRAT, UNLINKAT, SYMLINKAT, LINKAT, RENAMEAT, STATFS, TRUNCATE, FACCESSAT, CHDIR, FCHMODAT, FCHOWNAT, FCHOWN, OPENAT,
     READLINKAT, NEWFSTATAT, UTIMENSAT, SIGACTION, SIGPROCMASK,
-    143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
+    143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, BIND, CONNECT, SENDTO, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
     // extended attributes by path
     5, 6, 8, 9, 11, 12,
 ];
@@ -235,6 +235,16 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             new.mask &= !SIGSYS_BIT;
             call(n, [a[0], &new as *const _ as u64, a[2], a[3], 0, 0])
         }
+        BIND | CONNECT | SENDTO => {
+            let i = if n == SENDTO { 4 } else { 1 };
+            let mut name = [0u8; 110];
+            let Some((len, dir)) = socket(a[i], a[i + 1], n != BIND, &mut name, &mut out, &mut rest)? else { return Ok(call(n, a)) };
+            let mut b = a;
+            (b[i], b[i + 1]) = (name.as_ptr() as u64, len);
+            let r = call(n, b);
+            call(CLOSE, [dir, 0, 0, 0, 0, 0]);
+            r
+        }
         EXECVE => exec(a[0], a[1], a[2], &mut out, &mut rest)?,
         _ => call(n, a),
     })
@@ -288,6 +298,33 @@ unsafe fn become_(n: u64, a: [u64; 6]) -> i64 {
     if !root && want.iter().any(|w| *w != KEEP && !was.contains(w)) { return -1; }
     for (i, w) in ids.iter_mut().zip(want) { if w != KEEP { *i = w; } }
     0
+}
+
+/// The name of a socket that is a file. Where it lies for Android may be longer than the 108 bytes there are, so it is told
+/// from its folder, which is open until the call is done. None for all other addresses.
+/// shortcut: getsockname tells that name, translate it back when a program asks.
+unsafe fn socket(at: u64, len: u64, follow: bool, name: &mut [u8; 110], out: &mut Buf, rest: &mut Buf) -> Result<Option<(u64, u64)>, i64> {
+    if at == 0 || !(3..=110).contains(&len) { return Ok(None); }
+    if !copy(at, name.as_mut_ptr() as u64, len as usize) { return Err(EFAULT); }
+    if name[..2] != [1, 0] || name[2] == 0 { return Ok(None); }
+    let asked = name[2..len as usize].split(|c| *c == 0).next().unwrap_or(&[]);
+    place(AT_CWD, asked, follow, out, rest)?;
+    let whole = out.get();
+    let cut = whole.iter().rposition(|c| *c == b'/').unwrap_or(0);
+    let mut last = [0u8; 80];
+    let end = whole.len() - cut;
+    if end > last.len() { return Err(-36); }
+    last[..end].copy_from_slice(&whole[cut..]);
+    out.cut(cut.max(1));
+    let dir = call(OPENAT, [AT_CWD, out.zero() as u64, 0o10000000 | 0o2000000, 0, 0, 0]);
+    if dir < 0 { return Err(dir); }
+    *name = [0; 110];
+    name[0] = 1;
+    name[2..16].copy_from_slice(b"/proc/self/fd/");
+    number(dir as u32, &mut name[16..]);
+    let n = name[2..].iter().position(|c| *c == 0).unwrap_or(0) + 2;
+    name[n..n + end].copy_from_slice(&last[..end]);
+    Ok(Some(((n + end + 1) as u64, dir as u64)))
 }
 
 /// A link's text for the program: cut to its room, without a zero.
