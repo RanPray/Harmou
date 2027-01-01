@@ -62,7 +62,7 @@ To release: raise `versionCode` in `rust/android/AndroidManifest.xml`, write [`R
 ## Next
 
 1. A result from a real Snapdragon phone: does r5 open (an early preview was black), does Harker's check pass, does the import end. Logs come from Settings, Share logs.
-2. Harker toward HarmonyOS' init: remembered owners and users, mounts for each process, `/dev` and `/proc` stand-ins, sockets by name, then binder with shared memory and access tokens. Droidmony's `docs/how-it-works.md` says what each needs.
+2. Harker toward HarmonyOS' init (users of a process are remembered, owners of files not yet): owners, mounts for each process, `/dev` and `/proc` stand-ins, sockets by name, then binder with shared memory and access tokens. Droidmony's `docs/how-it-works.md` says what each needs.
 3. Speed: calls of HarmonyOS' C library go through a signal now. Rewriting them at install to jump into Harker saves that.
 4. Display, touch and sound drivers; Turnip and PanVK (`drivers/mesa`, `drivers/mali` build them) into the APK when there is something to draw.
 5. Android's downloader cannot pause, so the app offers only cancel.
