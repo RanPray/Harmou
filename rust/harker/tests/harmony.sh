@@ -6,6 +6,7 @@ harker=$(realpath "$1") root=$(realpath "$2")
 ls -l "$root"; ls -l "$root/system/framework" "$root/vendor/bin" | head -n 60
 mkdir -p "$root"/{data,dev,tmp}
 try() { printf '\n$ %s\n' "$*"; timeout 20 env -i PATH=/system/bin:/vendor/bin HOME=/data "$harker" "$root" "$@" 2>&1 | grep -v "HiLogBase: Can't connect" | head -30 | cut -c1-300; local s=${PIPESTATUS[0]}; echo "-> $s"; return "$s"; }
+grep -rlE '"(CameraDaemon|usb_host|rgm_engine|isulad)"' "$root"/{system,vendor,chip_prod,sys_prod}/etc/init "$root"/vendor/etc/init* 2>/dev/null | sort -u | while read -r f; do echo "== ${f#"$root"}"; grep -A4 -E '"name" *: *"(CameraDaemon|usb_host|rgm_engine|isulad)"' "$f" | cut -c1-200; done
 failed=0
 try /system/bin/sh sh -c 'echo "HarmonyOS shell, user $(id -u)"; pwd; uname -m; ls / | head -n 30' || failed=1
 try /system/bin/sh sh -c 'head -n 5 /system/etc/param/ohos.para; ls -l /system/bin | head -n 5; ps -ef | head -n 3'

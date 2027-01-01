@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lavapipe.sh ROOT: a GPU in software for tests on a computer. Mesa's lavapipe as Alpine Linux builds it, whose C library is the one
-# HarmonyOS' descends from, takes the place of the driver for Mali. Needs docker and patchelf, on ARM64.
+# HarmonyOS' descends from, takes the place of the driver for Mali. Needs docker, patchelf and libvulkan-dev, on ARM64.
 set -euo pipefail
 to="$1/vendor/lib64/passthrough"; mkdir -p "$to"; t=$(mktemp -d)
 docker run --rm -v "$t:/out" alpine:3.22 sh -ec '
@@ -18,4 +18,6 @@ for l in "$t"/*; do
     patchelf --set-rpath /vendor/lib64/passthrough "$l"
     patchelf --replace-needed libc.musl-aarch64.so.1 libc.so "$l"
 done
-cp "$t"/* "$to/"; mv "$to/libvulkan_lvp.so" "$to/vulkan.mali.so"; ls -l "$to"
+cp "$t"/* "$to/"; mv "$to/libvulkan_lvp.so" "$to/vulkan.lvp.so"
+gcc -shared -fPIC -O1 -nostdlib -fvisibility=hidden -fno-stack-protector -w "$(dirname "$0")/lavapipe.c" -o "$to/vulkan.mali.so"
+patchelf --add-needed libc.so "$to/vulkan.mali.so"; ls -l "$to"
