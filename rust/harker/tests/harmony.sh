@@ -35,6 +35,7 @@ echo "-- how services ended"; short | grep -a 'Child process' | sed 's/.*Child p
 echo "-- reached"; short | grep -ao 'key: bootevent[a-zA-Z._]*' | awk '!s[$0]++'
 echo "-- faults"; cut -c1-900 "$root/../fault.log" 2>/dev/null
 echo "-- about the picture"; grep -aE '/(render_service|composer_host|allocator_host|bootanimation|appspawn|com\.ohos\.[a-z]+)[:/]|Harmou:' "$root/../hilog.txt" | grep -av HISYSEVENT | sed -E 's/^[0-9-]+ //' | cut -c1-220 | awk '{k=$0; gsub(/[0-9]+/,"",k)} !s[k]++' | head -n 330
+echo "-- drawn last"; sort -u "$root/data/made.txt" 2>/dev/null | head -n 150; sed "s/^/| /" "$root/data/drawn.txt" 2>/dev/null | tail -n 330
 echo "-- what is logged most as wrong"; grep -aE ' [EF] [A-Z0-9]+/' "$root/../hilog.txt" | grep -av HISYSEVENT | sed -E 's/^[0-9: .-]+ +[0-9]+ +[0-9]+ //; s/[0-9]{3,}/N/g' | cut -c1-200 | sort | uniq -c | sort -rn | head -n 170
 echo "-- where the home screen stood"; f=$(find "$root/data/log" -type f \( -path '*freeze*' -o -path '*faultlog*' \) 2>/dev/null | grep -i "sceneboard\|stack\|appfreeze\|cppcrash\|jscrash" | sort | head -n 4); for x in $f; do echo "## ${x#"$root"}"; head -n 90 "$x" | cut -c1-200; done
 echo "-- crashes"; grep -aE ' F [A-Z0-9]+/|Fault|DfxFaultLogger' "$root/../hilog.txt" | cut -c1-230 | head -n 40; ls "$root/data/log/faultlog/temp" "$root/data/log/faultlog/faultlogger" 2>/dev/null | head -n 50

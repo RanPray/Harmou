@@ -17,6 +17,7 @@ static PFN_vkGetDeviceProcAddr of_device;
 static VkInstance instance;
 /* One device and one queue is all that lavapipe has in a program. */
 static VkQueue queue;
+static VkDevice device;
 static const char *const MORE[] = {"VK_KHR_external_semaphore_fd", "VK_KHR_external_fence_fd"};
 #define OF(d, n) ((PFN_##n)of_device(d, #n))
 
@@ -72,6 +73,7 @@ static VkResult create_device(VkPhysicalDevice p, const VkDeviceCreateInfo *c, c
     k.enabledExtensionCount = n; k.ppEnabledExtensionNames = names;
     VkResult r = ((PFN_vkCreateDevice)theirs(instance, "vkCreateDevice"))(p, &k, a, d);
     if (r) return r;
+    device = *d;
     of_device = (PFN_vkGetDeviceProcAddr)theirs(instance, "vkGetDeviceProcAddr");
     return r;
 }
@@ -196,6 +198,12 @@ static VkResult create_module(VkDevice d, const VkShaderModuleCreateInfo *c, con
 }
 static VkResult create_pipelines(VkDevice d, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *c, const VkAllocationCallbacks *a, VkPipeline *out) {
     VkResult r = OF(d, vkCreateGraphicsPipelines)(d, cache, n, c, a, out);
+    for (uint32_t i = 0; i < n && r >= 0; i++) {
+        const VkPipelineVertexInputStateCreateInfo *v = c[i].pVertexInputState;
+        char b[200]; int at = snprintf(b, sizeof b, "made %llx, shape %d, dynamic %u, blend %d", (unsigned long long)out[i], c[i].pInputAssemblyState ? c[i].pInputAssemblyState->topology : -1, c[i].pDynamicState ? c[i].pDynamicState->dynamicStateCount : 0, c[i].pColorBlendState && c[i].pColorBlendState->attachmentCount ? c[i].pColorBlendState->pAttachments->blendEnable : -1);
+        for (uint32_t k = 0; v && k < v->vertexBindingDescriptionCount && at < 150; k++) at += snprintf(b + at, sizeof b - at, ", %u bytes each %s", v->pVertexBindingDescriptions[k].stride, v->pVertexBindingDescriptions[k].inputRate ? "instance" : "vertex");
+        int f = open("/data/made.txt", O_CREAT | O_WRONLY | O_APPEND, 0644); if (f >= 0) { b[at++] = '\n'; write(f, b, at); close(f); }
+    }
     static unsigned count;
     if (r < 0) for (uint32_t s = 0; s < c->stageCount && count < 16; s++) {
         const void *code = 0; size_t size = 0;
@@ -208,12 +216,37 @@ static VkResult create_pipelines(VkDevice d, VkPipelineCache cache, uint32_t n, 
     return r;
 }
 
+/* The last things drawn, in /data/drawn.txt, for when a picture lacks something. */
+static int drawn = -1;
+static void note(const char *f, ...) {
+    char b[300]; __builtin_va_list l; __builtin_va_start(l, f); int n = vsnprintf(b, sizeof b, f, l); __builtin_va_end(l);
+    if (drawn < 0) drawn = open("/data/drawn.txt", O_CREAT | O_RDWR | O_TRUNC | O_APPEND, 0644);
+    if (drawn < 0 || n <= 0) return;
+    if (lseek(drawn, 0, SEEK_END) > 120000) ftruncate(drawn, 0);
+    write(drawn, b, n < (int)sizeof b ? n : (int)sizeof b - 1);
+}
+static void draw(VkCommandBuffer b, uint32_t v, uint32_t i, uint32_t fv, uint32_t fi) { note("draw %u x%u from %u %u\n", v, i, fv, fi); OF(device, vkCmdDraw)(b, v, i, fv, fi); }
+static void draw_indexed(VkCommandBuffer b, uint32_t v, uint32_t i, uint32_t f, int32_t o, uint32_t fi) { note("indexed %u x%u from %u %d %u\n", v, i, f, o, fi); OF(device, vkCmdDrawIndexed)(b, v, i, f, o, fi); }
+static void draw_indirect(VkCommandBuffer b, VkBuffer a, VkDeviceSize o, uint32_t n, uint32_t s) { note("indirect %u\n", n); OF(device, vkCmdDrawIndirect)(b, a, o, n, s); }
+static void draw_indexed_indirect(VkCommandBuffer b, VkBuffer a, VkDeviceSize o, uint32_t n, uint32_t s) { note("indexed indirect %u\n", n); OF(device, vkCmdDrawIndexedIndirect)(b, a, o, n, s); }
+static void dispatch(VkCommandBuffer b, uint32_t x, uint32_t y, uint32_t z) { note("dispatch %u %u %u\n", x, y, z); OF(device, vkCmdDispatch)(b, x, y, z); }
+static void scissor(VkCommandBuffer b, uint32_t f, uint32_t n, const VkRect2D *r) { note("scissor %d %d %u %u\n", r->offset.x, r->offset.y, r->extent.width, r->extent.height); OF(device, vkCmdSetScissor)(b, f, n, r); }
+static void viewport(VkCommandBuffer b, uint32_t f, uint32_t n, const VkViewport *v) { note("viewport %d %d %d %d\n", (int)v->x, (int)v->y, (int)v->width, (int)v->height); OF(device, vkCmdSetViewport)(b, f, n, v); }
+static void bind(VkCommandBuffer b, VkPipelineBindPoint w, VkPipeline p) { note("pipeline %llx\n", (unsigned long long)p); OF(device, vkCmdBindPipeline)(b, w, p); }
+static void vertices(VkCommandBuffer b, uint32_t f, uint32_t n, const VkBuffer *v, const VkDeviceSize *o) { note("vertices %u %u at %llu\n", f, n, (unsigned long long)*o); OF(device, vkCmdBindVertexBuffers)(b, f, n, v, o); }
+static void pass(VkCommandBuffer b, const VkRenderPassBeginInfo *i, VkSubpassContents c) { note("pass %d %d %u %u\n", i->renderArea.offset.x, i->renderArea.offset.y, i->renderArea.extent.width, i->renderArea.extent.height); OF(device, vkCmdBeginRenderPass)(b, i, c); }
+static void pass2(VkCommandBuffer b, const VkRenderPassBeginInfo *i, const VkSubpassBeginInfo *c) { note("pass2 %d %d %u %u\n", i->renderArea.offset.x, i->renderArea.offset.y, i->renderArea.extent.width, i->renderArea.extent.height); OF(device, vkCmdBeginRenderPass2KHR)(b, i, c); }
+static void rendering(VkCommandBuffer b, const VkRenderingInfo *i) { note("rendering %d %d %u %u\n", i->renderArea.offset.x, i->renderArea.offset.y, i->renderArea.extent.width, i->renderArea.extent.height); OF(device, vkCmdBeginRenderingKHR)(b, i); }
+
 static void *own(const char *name) {
     static const struct { const char *name; void *f; } all[] = {
         {"vkGetInstanceProcAddr", vk_icdGetInstanceProcAddr}, {"vkGetDeviceProcAddr", device_function},
         {"vkEnumerateDeviceExtensionProperties", extensions}, {"vkCreateDevice", create_device},
         {"vkGetDeviceQueue", get_queue}, {"vkGetDeviceQueue2", get_queue2}, {"vkCreateSemaphore", create_semaphore}, {"vkCreateFence", create_fence},
         {"vkCreateInstance", create_instance}, {"vkCreateImage", create_image}, {"vkCreateImageView", create_view}, {"vkUpdateDescriptorSets", update_sets}, {"vkCreateDescriptorSetLayout", create_layout}, {"vkAllocateDescriptorSets", allocate_sets},
+        {"vkCmdDraw", draw}, {"vkCmdDrawIndexed", draw_indexed}, {"vkCmdDrawIndirect", draw_indirect}, {"vkCmdDrawIndexedIndirect", draw_indexed_indirect}, {"vkCmdDispatch", dispatch},
+        {"vkCmdSetScissor", scissor}, {"vkCmdSetViewport", viewport}, {"vkCmdBindPipeline", bind}, {"vkCmdBindVertexBuffers", vertices},
+        {"vkCmdBeginRenderPass", pass}, {"vkCmdBeginRenderPass2", pass2}, {"vkCmdBeginRenderPass2KHR", pass2}, {"vkCmdBeginRendering", rendering}, {"vkCmdBeginRenderingKHR", rendering},
         {"vkCreateShaderModule", create_module}, {"vkCreateGraphicsPipelines", create_pipelines},
         {"vkImportSemaphoreFdKHR", import_semaphore}, {"vkGetSemaphoreFdKHR", semaphore_file},
         {"vkImportFenceFdKHR", import_fence}, {"vkGetFenceFdKHR", fence_file},
