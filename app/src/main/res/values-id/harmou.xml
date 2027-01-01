@@ -18,4 +18,10 @@
     <string name="harmou_import">Impor ZIP firmware</string>
     <string name="harmou_wrong_zip">Pilih ZIP firmware Pura 70 Pro+ 7.0.0.130.</string>
     <string name="harmou_language">Bahasa aplikasi</string>
+    <string name="harmou_checks_passed">Cek selesai</string>
+    <string name="harmou_storage_low">Butuh ruang tambahan</string>
+    <string name="harmou_storage_min">Minimal 30 GB untuk instalasi</string>
+    <string name="harmou_device_details">Detail perangkat</string>
+    <string name="harmou_processor">Prosesor</string>
+    <string name="harmou_ram_min">Target Harmou adalah HP dengan spesifikasi RAM minimal 6 GB.</string>
 </resources>

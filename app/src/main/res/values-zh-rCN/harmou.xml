@@ -18,4 +18,10 @@
     <string name="harmou_import">导入固件 ZIP</string>
     <string name="harmou_wrong_zip">请选择 Pura 70 Pro+ 7.0.0.130 固件 ZIP。</string>
     <string name="harmou_language">应用语言</string>
+    <string name="harmou_checks_passed">检查通过</string>
+    <string name="harmou_storage_low">需要更多空间</string>
+    <string name="harmou_storage_min">安装至少需要 30 GB</string>
+    <string name="harmou_device_details">设备详情</string>
+    <string name="harmou_processor">处理器</string>
+    <string name="harmou_ram_min">Harmou 面向标称内存至少为 6 GB 的手机。</string>
 </resources>

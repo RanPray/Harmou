@@ -11,7 +11,11 @@ use std::mem::MaybeUninit;
 
 const INK: i32 = 0xff241b1bu32 as i32;
 const MUTED: i32 = 0xff665555u32 as i32;
-const RED: i32 = 0xffb52035u32 as i32;
+const RED: i32 = 0xffa51d34u32 as i32;
+const PAPER: i32 = 0xfffaf3eeu32 as i32;
+const CREAM: i32 = 0xfffff7f0u32 as i32;
+const BLUSH: i32 = 0xffffd8d5u32 as i32;
+const HAIRLINE: i32 = 0xffead9d5u32 as i32;
 
 #[no_mangle]
 /// # Safety
@@ -35,11 +39,11 @@ unsafe extern "C" fn refresh(activity: *mut ANativeActivity) {
 unsafe fn show(activity: &ANativeActivity, first_launch: bool) {
     let Ok(mut env) = JNIEnv::from_raw(activity.env) else { return };
     let host = JObject::from_raw(activity.clazz);
-    let result = env.with_local_frame(64, |env| {
+    let result = env.with_local_frame(160, |env| {
         if first_launch {
             use_android_views(env, &host)?;
         }
-        draw(env, &host)
+        if first_launch { Ok(()) } else { draw(env, &host) }
     });
     if let Err(error) = result {
         describe_and_clear(&mut env);
@@ -112,72 +116,212 @@ fn draw(env: &mut JNIEnv<'_>, host: &JObject<'_>) -> Result<()> {
     let tags = java_text(env, &locale_list, "toLanguageTags")?;
     let locale = Locale::from_android_tags(tags.split(','));
     let density = env.call_method(resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
-    let dp = env.get_field(density, "density", "F")?.f()?;
+    let dp = env.get_field(&density, "density", "F")?.f()?;
 
-    let scroll = env.new_object("android/widget/ScrollView", "(Landroid/content/Context;)V", &[host.into()])?;
+    let width = env.get_field(&density, "widthPixels", "I")?.i()?;
+    let scroll = env.new_object(
+        "android/widget/ScrollView", "(Landroid/content/Context;)V", &[host.into()],
+    )?;
     env.call_method(&scroll, "setFillViewport", "(Z)V", &[true.into()])?;
-    env.call_method(&scroll, "setBackgroundColor", "(I)V", &[(0xfff6f0efu32 as i32).into()])?;
-    let content = env.new_object("android/widget/LinearLayout", "(Landroid/content/Context;)V", &[host.into()])?;
-    env.call_method(&content, "setOrientation", "(I)V", &[1.into()])?;
-    let pad = (22.0 * dp).round() as i32;
-    env.call_method(&content, "setPadding", "(IIII)V", &[pad.into(), pad.into(), pad.into(), pad.into()])?;
-    env.call_method(&scroll, "addView", "(Landroid/view/View;)V", &[(&content).into()])?;
+    env.call_method(&scroll, "setVerticalScrollBarEnabled", "(Z)V", &[false.into()])?;
+    env.call_method(&scroll, "setBackgroundColor", "(I)V", &[PAPER.into()])?;
+    let surface = Screen { host, dp };
+    let content = surface.column(env)?;
+    surface.inset(env, &content, 24, 22, 24, 30)?;
+    let params = env.new_object(
+        "android/widget/FrameLayout$LayoutParams",
+        "(III)V",
+        &[width.min(surface.px(520)).into(), (-2).into(), 1.into()],
+    )?;
+    env.call_method(
+        &scroll, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
+        &[(&content).into(), (&params).into()],
+    )?;
 
-    text(env, host, &content, "Harmou", 24.0, RED, 10, dp)?;
-    text(env, host, &content, label(locale, "check"), 32.0, INK, 14, dp)?;
-    text(env, host, &content, label(locale, "requirement"), 16.0, MUTED, 24, dp)?;
-    let panel = env.new_object("android/widget/LinearLayout", "(Landroid/content/Context;)V", &[host.into()])?;
-    env.call_method(&panel, "setOrientation", "(I)V", &[1.into()])?;
-    env.call_method(&panel, "setPadding", "(IIII)V", &[pad.into(), pad.into(), pad.into(), pad.into()])?;
-    let fill = env.new_object("android/graphics/drawable/GradientDrawable", "()V", &[])?;
-    env.call_method(&fill, "setColor", "(I)V", &[(0xfffffaf9u32 as i32).into()])?;
-    env.call_method(&fill, "setCornerRadius", "(F)V", &[(24.0 * dp).into()])?;
-    env.call_method(&panel, "setBackground", "(Landroid/graphics/drawable/Drawable;)V", &[(&fill).into()])?;
-    let params = env.new_object("android/widget/LinearLayout$LayoutParams", "(II)V", &[(-1).into(), (-2).into()])?;
-    env.call_method(&params, "setMargins", "(IIII)V", &[0.into(), 0.into(), 0.into(), pad.into()])?;
-    env.call_method(&content, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &[(&panel).into(), (&params).into()])?;
-    let free = storage.map(|bytes| format!("{:.2} GB", bytes as f64 / 1e9)).unwrap_or_else(|| "—".into());
-    text(env, host, &panel, &free, 38.0, RED, 4, dp)?;
-    text(env, host, &panel, label(locale, "available"), 15.0, MUTED, 0, dp)?;
+    surface.text(env, &content, "Harmou", 23.0, RED, true, 25)?;
+    let hero = surface.column(env)?;
+    surface.inset(env, &hero, 23, 24, 23, 22)?;
+    surface.fill(env, &hero, RED, 32)?;
+    surface.add_section(env, &content, &hero, 24)?;
+
+    let memory = physical_ram(env, host)?;
+    // Android reports usable RAM; advertised 6 GB phones have memory reserved by hardware.
+    let memory_ok = memory.is_some_and(|bytes| bytes > 4 * (1 << 30));
+    let state = if !compatible.can_try_start() || !memory_ok || storage.is_none() {
+        "attention"
+    } else if compatible.can_install() {
+        "checks_passed"
+    } else {
+        "storage_low"
+    };
+    surface.text(env, &hero, label(locale, "check"), 14.0, BLUSH, true, 8)?;
+    surface.text(env, &hero, label(locale, state), 33.0, CREAM, true, 20)?;
+
+    let free = storage.map(|bytes| format!("{:.1} GB", bytes as f64 / 1e9)).unwrap_or_else(|| "—".into());
+    surface.text(env, &hero, &free, 46.0, CREAM, true, 1)?;
+    surface.text(env, &hero, label(locale, "available"), 14.0, BLUSH, false, 10)?;
+    let meter = surface.storage_meter(env, &hero)?;
+    let amount = storage.unwrap_or(0).min(MIN_INSTALL_BYTES);
+    let progress = ((amount * 100) / MIN_INSTALL_BYTES) as i32;
     if let Some(bytes) = storage.filter(|&bytes| bytes < MIN_INSTALL_BYTES) {
-        let more = format!("{:.2} GB", (MIN_INSTALL_BYTES - bytes) as f64 / 1e9);
-        let message = label(locale, "need_more").replace("%1$s", &more);
-        text(env, host, &panel, &message, 16.0, RED, 0, dp)?;
+        let needed = ((MIN_INSTALL_BYTES - bytes) as f64 / 1e8).ceil() / 10.0;
+        let caption = label(locale, "need_more").replace("%1$s", &format!("{needed:.1} GB"));
+        surface.text(env, &hero, &caption, 14.0, CREAM, true, 0)?;
+    } else {
+        surface.text(env, &hero, label(locale, "storage_min"), 14.0, BLUSH, false, 0)?;
     }
-    let ram = physical_ram(env, host)?.map(|bytes| format!("{:.1} GB", bytes as f64 / 1e9)).unwrap_or_else(|| "—".into());
-    for value in [
-        format!("{manufacturer} {model} · {}", if arm64 { "ARM64" } else { "—" }),
-        format!("Android API {sdk}"),
-        format!("Linux {kernel}"),
-        format!("RAM · {ram}"),
+
+    let details = surface.column(env)?;
+    surface.add_section(env, &content, &details, 18)?;
+    surface.text(env, &details, label(locale, "device_details"), 22.0, INK, true, 14)?;
+    let ram = memory.map(|bytes| format!("{:.1} GB", bytes as f64 / 1e9)).unwrap_or_else(|| "—".into());
+    let chip = [manufacturer.trim(), model.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty() && !part.eq_ignore_ascii_case("unknown"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let chip = if chip.is_empty() { "—".to_owned() } else { chip };
+    let release = static_text_class(env, "android/os/Build$VERSION", "RELEASE")?;
+    let kernel = kernel.split('-').next().unwrap_or("—");
+    let chip_text = if arm64 { format!("{chip} · ARM64") } else { chip };
+    for (name, value) in [
+        (label(locale, "processor"), chip_text),
+        ("Android", release),
+        ("Kernel", format!("Linux {kernel}")),
+        ("RAM", ram),
     ] {
-        text(env, host, &content, &value, 17.0, INK, 12, dp)?;
+        surface.detail(env, &details, name, &value)?;
     }
     if !compatible.can_try_start() {
-        text(env, host, &content, label(locale, "unsupported"), 16.0, RED, 16, dp)?;
+        surface.text(env, &content, label(locale, "unsupported"), 15.0, RED, true, 14)?;
     }
-    text(env, host, &content, label(locale, "preview"), 14.0, MUTED, 16, dp)?;
+    if !memory_ok && memory.is_some() {
+        surface.text(env, &content, label(locale, "ram_min"), 15.0, RED, true, 14)?;
+    }
+    surface.text(env, &content, label(locale, "preview"), 14.0, MUTED, false, 0)?;
     env.call_method(host, "setContentView", "(Landroid/view/View;)V", &[(&scroll).into()])?;
+
+    let motion = env.call_static_method(
+        "android/animation/ValueAnimator", "areAnimatorsEnabled", "()Z", &[],
+    )?.z()?;
+    // Motion is an enhancement. Keep the attached screen if an OEM overrides an animation API.
+    let enhancement = (|| -> Result<()> {
+        env.call_method(&meter, "setProgress", "(IZ)V", &[progress.into(), motion.into()])?;
+        if motion {
+            surface.enter(env, &hero, 12.0, 250, 0)?;
+            surface.enter(env, &details, 18.0, 300, 28)?;
+        }
+        Ok(())
+    })();
+    if enhancement.is_err() {
+        describe_and_clear(env);
+    }
     Ok(())
 }
 
-fn text(
-    env: &mut JNIEnv<'_>, host: &JObject<'_>, parent: &JObject<'_>, value: &str,
-    size: f32, color: i32, bottom: i32, dp: f32,
-) -> Result<()> {
-    let view = env.new_object("android/widget/TextView", "(Landroid/content/Context;)V", &[host.into()])?;
-    let value = JObject::from(env.new_string(value)?);
-    env.call_method(&view, "setText", "(Ljava/lang/CharSequence;)V", &[(&value).into()])?;
-    env.call_method(&view, "setTextSize", "(F)V", &[size.into()])?;
-    env.call_method(&view, "setTextColor", "(I)V", &[color.into()])?;
-    let inset = (bottom as f32 * dp).round() as i32;
-    env.call_method(&view, "setPadding", "(IIII)V", &[0.into(), 0.into(), 0.into(), inset.into()])?;
-    env.call_method(parent, "addView", "(Landroid/view/View;)V", &[(&view).into()])?;
-    Ok(())
+struct Screen<'host, 'object> {
+    host: &'host JObject<'object>,
+    dp: f32,
+}
+
+impl Screen<'_, '_> {
+    fn px(&self, dp: i32) -> i32 { (dp as f32 * self.dp).round() as i32 }
+
+    fn column<'local>(&self, env: &mut JNIEnv<'local>) -> Result<JObject<'local>> {
+        let panel = env.new_object("android/widget/LinearLayout", "(Landroid/content/Context;)V", &[self.host.into()])?;
+        env.call_method(&panel, "setOrientation", "(I)V", &[1.into()])?;
+        Ok(panel)
+    }
+
+    fn inset(&self, env: &mut JNIEnv<'_>, view: &JObject<'_>, start: i32, top: i32, end: i32, bottom: i32) -> Result<()> {
+        env.call_method(view, "setPaddingRelative", "(IIII)V", &[
+            self.px(start).into(), self.px(top).into(), self.px(end).into(), self.px(bottom).into(),
+        ])?;
+        Ok(())
+    }
+
+    fn fill(&self, env: &mut JNIEnv<'_>, view: &JObject<'_>, color: i32, radius: i32) -> Result<()> {
+        let fill = env.new_object("android/graphics/drawable/GradientDrawable", "()V", &[])?;
+        env.call_method(&fill, "setColor", "(I)V", &[color.into()])?;
+        env.call_method(&fill, "setCornerRadius", "(F)V", &[(self.px(radius) as f32).into()])?;
+        env.call_method(view, "setBackground", "(Landroid/graphics/drawable/Drawable;)V", &[(&fill).into()])?;
+        Ok(())
+    }
+
+    fn add_section(&self, env: &mut JNIEnv<'_>, parent: &JObject<'_>, view: &JObject<'_>, bottom: i32) -> Result<()> {
+        let params = env.new_object("android/widget/LinearLayout$LayoutParams", "(II)V", &[(-1).into(), (-2).into()])?;
+        env.call_method(&params, "setMargins", "(IIII)V", &[0.into(), 0.into(), 0.into(), self.px(bottom).into()])?;
+        env.call_method(parent, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &[view.into(), (&params).into()])?;
+        Ok(())
+    }
+
+    fn text(&self, env: &mut JNIEnv<'_>, parent: &JObject<'_>, value: &str, size: f32, color: i32, medium: bool, bottom: i32) -> Result<()> {
+        let view = env.new_object("android/widget/TextView", "(Landroid/content/Context;)V", &[self.host.into()])?;
+        let value = JObject::from(env.new_string(value)?);
+        env.call_method(&view, "setText", "(Ljava/lang/CharSequence;)V", &[(&value).into()])?;
+        env.call_method(&view, "setTextSize", "(F)V", &[size.into()])?;
+        env.call_method(&view, "setTextColor", "(I)V", &[color.into()])?;
+        env.call_method(&view, "setIncludeFontPadding", "(Z)V", &[false.into()])?;
+        if medium {
+            let family = JObject::from(env.new_string("sans-serif-medium")?);
+            let face = env.call_static_method("android/graphics/Typeface", "create", "(Ljava/lang/String;I)Landroid/graphics/Typeface;", &[(&family).into(), 0.into()])?.l()?;
+            env.call_method(&view, "setTypeface", "(Landroid/graphics/Typeface;)V", &[(&face).into()])?;
+        }
+        self.inset(env, &view, 0, 0, 0, bottom)?;
+        env.call_method(parent, "addView", "(Landroid/view/View;)V", &[(&view).into()])?;
+        Ok(())
+    }
+
+    fn storage_meter<'local>(&self, env: &mut JNIEnv<'local>, parent: &JObject<'_>) -> Result<JObject<'local>> {
+        let style = env.get_static_field("android/R$attr", "progressBarStyleHorizontal", "I")?.i()?;
+        let none = JObject::null();
+        let bar = env.new_object(
+            "android/widget/ProgressBar", "(Landroid/content/Context;Landroid/util/AttributeSet;I)V",
+            &[self.host.into(), (&none).into(), style.into()],
+        )?;
+        env.call_method(&bar, "setMax", "(I)V", &[100.into()])?;
+        for (method, color) in [("setProgressTintList", CREAM), ("setProgressBackgroundTintList", 0xffd67784u32 as i32)] {
+            let tint = env.call_static_method(
+                "android/content/res/ColorStateList", "valueOf", "(I)Landroid/content/res/ColorStateList;", &[color.into()],
+            )?.l()?;
+            env.call_method(&bar, method, "(Landroid/content/res/ColorStateList;)V", &[(&tint).into()])?;
+        }
+        self.add_section(env, parent, &bar, 10)?;
+        Ok(bar)
+    }
+
+    fn detail(&self, env: &mut JNIEnv<'_>, parent: &JObject<'_>, name: &str, value: &str) -> Result<()> {
+        let rule = env.new_object("android/view/View", "(Landroid/content/Context;)V", &[self.host.into()])?;
+        env.call_method(&rule, "setBackgroundColor", "(I)V", &[HAIRLINE.into()])?;
+        env.call_method(parent, "addView", "(Landroid/view/View;II)V", &[(&rule).into(), (-1).into(), self.px(1).max(1).into()])?;
+        let row = self.column(env)?;
+        self.inset(env, &row, 0, 10, 0, 10)?;
+        self.text(env, &row, name, 13.0, MUTED, false, 4)?;
+        self.text(env, &row, value, 17.0, INK, true, 0)?;
+        env.call_method(parent, "addView", "(Landroid/view/View;)V", &[(&row).into()])?;
+        Ok(())
+    }
+
+    fn enter(&self, env: &mut JNIEnv<'_>, view: &JObject<'_>, offset: f32, duration: i64, delay: i64) -> Result<()> {
+        env.call_method(view, "setTranslationY", "(F)V", &[(offset * self.dp).into()])?;
+        let effect = env.call_method(view, "animate", "()Landroid/view/ViewPropertyAnimator;", &[])?.l()?;
+        let result = "Landroid/view/ViewPropertyAnimator;";
+        env.call_method(&effect, "translationY", &format!("(F){result}"), &[0.0f32.into()])?;
+        env.call_method(&effect, "setDuration", &format!("(J){result}"), &[duration.into()])?;
+        env.call_method(&effect, "setStartDelay", &format!("(J){result}"), &[delay.into()])?;
+        let curve = env.new_object("android/view/animation/DecelerateInterpolator", "(F)V", &[1.75f32.into()])?;
+        env.call_method(&effect, "setInterpolator", &format!("(Landroid/animation/TimeInterpolator;){result}"), &[(&curve).into()])?;
+        env.call_method(&effect, "start", "()V", &[])?;
+        Ok(())
+    }
 }
 
 fn static_text(env: &mut JNIEnv<'_>, field: &str) -> Result<String> {
-    let text = JString::from(env.get_static_field("android/os/Build", field, "Ljava/lang/String;")?.l()?);
+    static_text_class(env, "android/os/Build", field)
+}
+
+fn static_text_class(env: &mut JNIEnv<'_>, class: &str, field: &str) -> Result<String> {
+    let text = JString::from(env.get_static_field(class, field, "Ljava/lang/String;")?.l()?);
     let decoded: String = env.get_string(&text)?.into();
     Ok(decoded)
 }

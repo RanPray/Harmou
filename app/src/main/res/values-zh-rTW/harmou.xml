@@ -18,4 +18,10 @@
     <string name="harmou_import">匯入韌體 ZIP</string>
     <string name="harmou_wrong_zip">請選擇 Pura 70 Pro+ 7.0.0.130 韌體 ZIP。</string>
     <string name="harmou_language">應用程式語言</string>
+    <string name="harmou_checks_passed">檢查通過</string>
+    <string name="harmou_storage_low">需要更多空間</string>
+    <string name="harmou_storage_min">安裝至少需要 30 GB</string>
+    <string name="harmou_device_details">裝置資訊</string>
+    <string name="harmou_processor">處理器</string>
+    <string name="harmou_ram_min">Harmou 適用於標示記憶體至少為 6 GB 的手機。</string>
 </resources>

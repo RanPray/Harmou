@@ -28,7 +28,7 @@ if [[ ! -f "$signing_key" ]]; then
     keytool -genkeypair -keystore "$signing_key" -storepass android -keypass android \
         -alias harmou-preview -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Harmou Preview'
 fi
-apk="$out/harmou-0.1-arm64-rust-preview-r2.apk"
+apk="$out/harmou-0.1-arm64-rust-preview-r3.apk"
 "$tools/apksigner" sign --ks "$signing_key" --ks-pass pass:android --key-pass pass:android --out "$apk" "$out/aligned.apk"
 "$tools/apksigner" verify --verbose "$apk"
 "$tools/aapt2" dump badging "$apk"

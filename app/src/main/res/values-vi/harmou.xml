@@ -18,4 +18,10 @@
     <string name="harmou_import">Nhập tệp ZIP firmware</string>
     <string name="harmou_wrong_zip">Chọn tệp ZIP firmware Pura 70 Pro+ 7.0.0.130.</string>
     <string name="harmou_language">Ngôn ngữ ứng dụng</string>
+    <string name="harmou_checks_passed">Đã kiểm tra xong</string>
+    <string name="harmou_storage_low">Cần thêm dung lượng</string>
+    <string name="harmou_storage_min">Cần tối thiểu 30 GB để cài đặt</string>
+    <string name="harmou_device_details">Thông tin thiết bị</string>
+    <string name="harmou_processor">Bộ xử lý</string>
+    <string name="harmou_ram_min">Harmou hướng đến điện thoại có RAM công bố ít nhất 6 GB.</string>
 </resources>

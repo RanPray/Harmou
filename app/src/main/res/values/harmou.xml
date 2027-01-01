@@ -18,4 +18,10 @@
     <string name="harmou_import">Import firmware ZIP</string>
     <string name="harmou_wrong_zip">Choose the Pura 70 Pro+ 7.0.0.130 firmware ZIP.</string>
     <string name="harmou_language">App language</string>
+    <string name="harmou_checks_passed">Checks passed</string>
+    <string name="harmou_storage_low">More room needed</string>
+    <string name="harmou_storage_min">30 GB minimum for setup</string>
+    <string name="harmou_device_details">Device details</string>
+    <string name="harmou_processor">Processor</string>
+    <string name="harmou_ram_min">This preview targets phones with at least 6 GB of advertised RAM.</string>
 </resources>

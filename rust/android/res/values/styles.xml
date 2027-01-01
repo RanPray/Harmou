@@ -1,0 +1,10 @@
+<resources>
+    <style name="HarmouWindow" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FAF3EE</item>
+        <item name="android:statusBarColor">#FAF3EE</item>
+        <item name="android:navigationBarColor">#FAF3EE</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">#A51D34</item>
+    </style>
+</resources>

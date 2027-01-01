@@ -2,7 +2,7 @@ name: Harmou Rust
 on:
   push:
     branches: [harmou]
-    paths: ["rust/**", ".github/workflows/rust.yml"]
+    paths: ["rust/**", "app/src/main/res/values*/harmou.xml", ".github/workflows/rust.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,6 +41,6 @@ jobs:
           ANDROID_HOME="$sdk" ANDROID_NDK_HOME="$sdk/ndk/android-ndk-r29" bash rust/android/build-apk.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: harmou-0.1-arm64-rust-preview-r2
-          path: build/rust-android/harmou-0.1-arm64-rust-preview-r2.apk
+          name: harmou-0.1-arm64-rust-preview-r3
+          path: build/rust-android/harmou-0.1-arm64-rust-preview-r3.apk
           if-no-files-found: error

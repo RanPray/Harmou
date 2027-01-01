@@ -1,9 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.harmou.android" android:versionCode="2" android:versionName="0.1">
+    package="app.harmou.android" android:versionCode="3" android:versionName="0.1">
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="34" />
     <application android:label="Harmou" android:icon="@drawable/ic_harmou" android:hasCode="false"
         android:allowBackup="false" android:extractNativeLibs="true" android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/HarmouWindow">
         <activity android:name="android.app.NativeActivity" android:exported="true">
             <meta-data android:name="android.app.lib_name" android:value="harmou_android"/>
             <intent-filter>

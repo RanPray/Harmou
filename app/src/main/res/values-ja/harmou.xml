@@ -18,4 +18,10 @@
     <string name="harmou_import">ファームウェア ZIP を読み込む</string>
     <string name="harmou_wrong_zip">Pura 70 Pro+ 7.0.0.130 のファームウェア ZIP を選んでください。</string>
     <string name="harmou_language">アプリの言語</string>
+    <string name="harmou_checks_passed">確認完了</string>
+    <string name="harmou_storage_low">空き容量が足りません</string>
+    <string name="harmou_storage_min">セットアップには 30 GB 以上必要</string>
+    <string name="harmou_device_details">端末情報</string>
+    <string name="harmou_processor">プロセッサ</string>
+    <string name="harmou_ram_min">Harmou の対象は公称 RAM が 6 GB 以上の端末です。</string>
 </resources>

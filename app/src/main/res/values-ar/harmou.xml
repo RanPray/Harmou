@@ -18,4 +18,10 @@
     <string name="harmou_import">استيراد ملف ZIP للنظام</string>
     <string name="harmou_wrong_zip">اختر ملف ZIP للنظام Pura 70 Pro+ 7.0.0.130.</string>
     <string name="harmou_language">لغة التطبيق</string>
+    <string name="harmou_checks_passed">اكتمل الفحص</string>
+    <string name="harmou_storage_low">يلزم توفير مساحة إضافية</string>
+    <string name="harmou_storage_min">الحد الأدنى للإعداد 30 غيغابايت</string>
+    <string name="harmou_device_details">تفاصيل الهاتف</string>
+    <string name="harmou_processor">المعالج</string>
+    <string name="harmou_ram_min">يستهدف Harmou الهواتف بذاكرة معلنة لا تقل عن 6 غيغابايت.</string>
 </resources>
