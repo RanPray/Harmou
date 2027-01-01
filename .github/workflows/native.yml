@@ -1,0 +1,33 @@
+# What is not Rust: Mesa's drivers for Adreno and Mali, and OpenHarmony's security chip in software, built from their sources.
+# The result is kept for the jobs of rust.yml under a name made of those sources.
+name: Native drivers
+on:
+  push:
+    branches: [harmou]
+    paths: ['drivers/**', 'chip/**', 'protocol/**', 'tools/sysroot.sh', '.github/workflows/native.yml', '.github/actions/parts/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-${{ github.ref }}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: kept
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/native
+          key: native-${{ hashFiles('drivers/**', 'chip/**', 'protocol/**', 'tools/sysroot.sh', 'rust/drivers/native.sh') }}
+      - if: steps.kept.outputs.cache-hit != 'true'
+        uses: ./.github/actions/parts
+      - if: steps.kept.outputs.cache-hit != 'true'
+        name: Mali
+        run: sh drivers/mali/mali.sh > mali.log 2>&1 || { tail -n 60 mali.log; exit 1; }
+      - if: steps.kept.outputs.cache-hit != 'true'
+        run: bash rust/drivers/native.sh build/native
+      - run: find build/native -type f -o -type l | xargs ls -l
