@@ -372,18 +372,27 @@ impl Job<'_> {
     }
 }
 
-/// Unpacks `image` into `root`. `only` is a folder of the image to take alone, `place` where it lies in HarmonyOS ("" or
+/// Unpacks `image` into `root`. `only` is a folder of the image to take with its contents; of what lies beside it, which
+/// is HarmonyOS' "/", links come along, and folders empty. `place` is where it lies in HarmonyOS ("" or
 /// "/vendor"), which its links need. `tell` hears how many bytes are written and stops the work by answering false.
 pub fn unpack(image: &File, only: Option<&str>, place: &str, root: &Path, skip: &[&str], tell: &mut dyn FnMut(u64) -> bool) -> io::Result<u64> {
     let image = Image::open(image)?;
     let mut node = image.node(image.root)?;
     let mut inside = place.to_owned();
+    let mut job = Job { image, skip, tell, bytes: 0, seen: HashMap::new() };
     if let Some(name) = only {
-        let id = image.folder(&node)?.into_iter().find(|(n, _)| n == name.as_bytes()).ok_or_else(|| bad(format!("no folder {name}")))?.1;
-        node = image.node(id)?;
+        let all = job.image.folder(&node)?;
+        for (n, id) in all.iter().filter(|(n, _)| n != name.as_bytes()) {
+            let n = std::str::from_utf8(n).map_err(|_| bad("a name that can not be"))?;
+            match job.image.node(*id)?.mode & 0o170000 {
+                DIR => if let Err(e) = fs::create_dir(root.join(n)) { if e.kind() != io::ErrorKind::AlreadyExists { return Err(e); } },
+                LINK => job.entry(*id, &root.join(n), &format!("/{n}"), 0)?,
+                _ => {}
+            }
+        }
+        node = job.image.node(all.iter().find(|(n, _)| n == name.as_bytes()).ok_or_else(|| bad(format!("no folder {name}")))?.1)?;
         inside = format!("{inside}/{name}");
     }
-    let mut job = Job { image, skip, tell, bytes: 0, seen: HashMap::new() };
     job.folder(&node, &root.join(inside.trim_start_matches('/')), &inside, 0)?;
     Ok(job.bytes)
 }
@@ -398,6 +407,8 @@ mod tests {
         let d = at.join("system/etc/deep");
         fs::create_dir_all(&d).unwrap();
         fs::create_dir_all(at.join("system/ai/keep")).unwrap();
+        fs::create_dir_all(at.join("data/inside")).unwrap();
+        symlink("/system/etc", at.join("etc")).unwrap();
         fs::write(at.join("system/ai/model"), "left out").unwrap();
         fs::write(at.join("system/ai/keep/colour"), "kept").unwrap();
         fs::write(d.join("small"), "a few words").unwrap();
@@ -451,6 +462,8 @@ mod tests {
             unpack(&file, Some("system"), "", &out, &["/system/ai", "!/system/ai/keep"], &mut |_| true).unwrap_or_else(|e| panic!("{name}: {e}"));
             same(&source.join("system"), &out.join("system"));
             assert_eq!(fs::read_link(out.join("system/from_top")).unwrap(), Path::new("../system/etc/deep/small"));
+            assert_eq!(fs::read(out.join("etc/deep/small")).unwrap(), b"a few words");
+            assert_eq!(fs::read_dir(out.join("data")).unwrap().count(), 0);
             assert_eq!(fs::read(out.join("system/from_top")).unwrap(), b"a few words");
             // Any damage ends in an error or in other bytes, never in a crash.
             let good = fs::read(&image).unwrap();
