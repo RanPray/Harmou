@@ -175,6 +175,8 @@ fn named(dir: u64, path: &[u8], last: bool, out: &mut Buf, rest: &mut Buf) -> Re
         match call(READLINKAT, [AT_CWD, p as u64, to.as_mut_ptr() as u64, MAX as u64 - 1, 0, 0]) { n if n >= 0 => Some(n as usize), _ => None }
     };
     let root = me().root;
+    // /proc/self/maps tells Android's paths, and programs open what they read there.
+    let path = path.strip_prefix(root).filter(|p| p.first() == Some(&b'/')).unwrap_or(path);
     let mut base = Buf::new();
     if path.first() != Some(&b'/') {
         // The folder it is meant from: the process' own, or an open one.
