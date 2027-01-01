@@ -19,9 +19,15 @@ cat > "$t/hello.c" <<'C'
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
+int setresuid(uid_t, uid_t, uid_t); int setresgid(gid_t, gid_t, gid_t); int getresuid(uid_t *, uid_t *, uid_t *);
 static _Thread_local double own = 1.5;
 static void *work(void *p) { own *= 2; struct stat s; *(int *)p = own == 3.0 && !stat("/etc/name", &s); return 0; }
 int main(int c, char **v) {
+    if (c > 1 && v[1][0] == '@') { /* who the process is, and who what it starts is */
+        uid_t r, e, s; int ok = !setresgid(7, 7, 7) && !setresuid(20, 30, 4000000000u) && !getresuid(&r, &e, &s);
+        printf("%d %u %u %u %d %d ", ok, r, e, s, setuid(0), seteuid(20)); fflush(stdout);
+        execl("/bin/id", "id", (char *)0); return 9;
+    }
     sigset_t all; sigfillset(&all); sigprocmask(SIG_SETMASK, &all, 0); /* must not shut Harker out */
     FILE *f = fopen("/etc/name", "r"); char b[20] = {0}; if (!f || !fgets(b, 20, f)) return 2;
     int ok[8], n = 0; pthread_t t[8];
@@ -47,6 +53,7 @@ same 'readlink /bin/ls; readlink -f /bin/ls' $'/system/bin/busybox\n/system/bin/
 same 'echo new > /data/file && mv /data/file /data/other && cat /data/other && ln -s /data/other /tmp/l && cat /tmp/l && rm /data/other /tmp/l && ls /data' $'new\nnew'
 same 'mkdir -p /data/a/b && touch /data/a/b/c && ls /data/a/b' c
 same '/bin/hello argument; echo " $?"' '/bin/hello inside 8 1 argument word 7'
+same '/bin/hello @' '1 20 30 4000000000 -1 0 uid=20 gid=7'
 same 'cd /bin; ./hello; echo " $?"' '/bin/hello inside 8 1 - word 7'
 same '/bin/script one' 'script /bin/script one'
 same 'seq 1 2000 | wc -l; echo x > /dev/null; ls /dev/null' $'2000\n/dev/null'

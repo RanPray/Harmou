@@ -2,7 +2,7 @@
 //! the start of another program, and those that could switch off the signal all of this arrives by.
 use crate::elf;
 use crate::kernel::*;
-use crate::{me, BASE, SPAN};
+use crate::{me, me_mut, BASE, SPAN};
 use harker::path::{inside, resolve, Buf, MAX};
 
 const SIGSYS: u64 = 31;
@@ -198,11 +198,20 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             if !copy(rest.zero() as u64, a[0], path.len() + 1) { return Err(EFAULT); }
             path.len() as i64 + 1
         }
-        // An app's process is one Android user; for HarmonyOS it is root. shortcut: the owners and users that
-        // HarmonyOS sets are not remembered, its services need that (Droidmony's sys.cc has it in shared memory).
+        // An app's process is one Android user. Who it is for HarmonyOS is remembered here, and handed on by `exec`.
+        // shortcut: what belongs to whom is not remembered, init needs that for its folders.
         FCHOWNAT => { given(a[1])?; 0 }
-        FCHOWN | GETUID..=GETEGID | SETREGID..=147 | 149 | 151 | SETFSGID | SETGROUPS | 158 => 0,
-        GETRESUID | GETRESGID => if a[..3].iter().all(|p| copy_out(*p, &0u32)) { 0 } else { EFAULT },
+        FCHOWN | SETGROUPS => 0,
+        158 => 0, // getgroups: none
+        GETUID => me().ids[0] as i64,
+        175 => me().ids[1] as i64,
+        176 => me().ids[3] as i64,
+        GETEGID => me().ids[4] as i64,
+        GETRESUID | GETRESGID => {
+            let from = if n == GETRESUID { 0 } else { 3 };
+            if (0..3).all(|i| copy_out(a[i], &me().ids[from + i])) { 0 } else { EFAULT }
+        }
+        SETREGID..=147 | 149 | 151 | SETFSGID => become_(n, a),
         SIGACTION => {
             if a[0] == SIGSYS {
                 if a[2] != 0 && !copy_out(a[2], &Action { handler: 0, flags: 0, restorer: 0, mask: 0 }) { return Err(EFAULT); }
@@ -217,6 +226,26 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         EXECVE => exec(a[0], a[1], a[2], &mut out, &mut rest)?,
         _ => call(n, a),
     })
+}
+
+/// The calls that change who the process is: root may become anyone, others only one of those they are already.
+unsafe fn become_(n: u64, a: [u64; 6]) -> i64 {
+    let all = &mut *me_mut().ids.as_mut_ptr().cast::<[[u32; 3]; 2]>();
+    let root = all[0][1] == 0;
+    let ids = &mut all[matches!(n, 143 | 144 | 149 | SETFSGID) as usize];
+    let was = *ids;
+    const KEEP: u32 = u32::MAX;
+    let (x, y, z) = (a[0] as u32, a[1] as u32, a[2] as u32);
+    let want = match n {
+        // setfsuid and setfsgid answer with the one before; files do not ask for it here.
+        151 | SETFSGID => return was[1] as i64,
+        144 | 146 => if x == KEEP { return -22 } else if root { [x; 3] } else { [KEEP, x, KEEP] },
+        143 | 145 => [x, y, if x != KEEP || y != KEEP && y != was[0] { if y == KEEP { was[1] } else { y } } else { KEEP }],
+        _ => [x, y, z],
+    };
+    if !root && want.iter().any(|w| *w != KEEP && !was.contains(w)) { return -1; }
+    for (i, w) in ids.iter_mut().zip(want) { if w != KEEP { *i = w; } }
+    0
 }
 
 /// A link's text for the program: cut to its room, without a zero.
@@ -246,14 +275,16 @@ unsafe fn exec(path: u64, argv: u64, env: u64, out: &mut Buf, rest: &mut Buf) ->
     // The program's name as HarmonyOS knows it: a relative one would mean another file once the folder changes.
     let known = inside(me().root, out.get()).ok_or(ENOEXEC)?;
     let root = me().root;
-    let (texts, size) = (8 * (count as u64 + 8), 8 * (count as u64 + 8) + (root.len() + known.len() + 520) as u64);
+    let (texts, size) = (8 * (count as u64 + 8), 8 * (count as u64 + 8) + (root.len() + known.len() + 600) as u64);
     // shortcut: after vfork the mapping stays behind in the parent, a few KB for each start; give it back when that adds up.
     let list = map(0, size, READ | WRITE, PRIVATE | ANONYMOUS, -1, 0)?;
     let (mut i, mut t) = (0, list + texts);
     let mut text = |parts: &[&[u8]]| { let at = t; for p in parts { core::ptr::copy_nonoverlapping(p.as_ptr(), t as *mut u8, p.len()); t += p.len() as u64; } t += 1; at };
     let mut put = |v: u64| { *(list as *mut u64).add(i) = v; i += 1; };
     put(text(&[b"harker"]));
-    put(text(&[b"+", root]));
+    let mut ids = [b'+'; 66];
+    for (to, id) in ids.chunks_exact_mut(11).zip(me().ids) { let mut id = id; for c in to[..10].iter_mut().rev() { *c = b'0' + (id % 10) as u8; id /= 10; } }
+    put(text(&[b"+", &ids, root]));
     let name = text(&[known]);
     if let Some((by, more)) = script {
         let by = text(&[&line[by]]);

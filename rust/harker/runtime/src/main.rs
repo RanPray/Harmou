@@ -7,7 +7,7 @@
 //!     harker ROOT PROGRAM ARGV0 [ARGUMENTS...]
 //!     harker --self-test FOLDER
 //!
-//! A "+" before ROOT: started by a program of HarmonyOS, so the filter is there already.
+//! A "+" before ROOT, with the users and groups: started by a program of HarmonyOS, so the filter is there already.
 #![no_std]
 #![no_main]
 
@@ -56,8 +56,11 @@ extern "C" { fn enter(stack: u64, from: *const u64, words: u64, program: u64) ->
 fn panic(_: &core::panic::PanicInfo) -> ! { die(b"harker: a mistake of its own", 0) }
 
 /// Everything a process has to know about itself, set once before the program runs.
-pub struct Me { pub root: &'static [u8], pub program: &'static [u8], pub own: [u8; 512] }
-static mut ME: Me = Me { root: b"", program: b"", own: [0; 512] };
+pub struct Me { pub root: &'static [u8], pub program: &'static [u8], pub own: [u8; 512],
+    /// Users (real, effective, saved), then groups.
+    pub ids: [u32; 6] }
+static mut ME: Me = Me { root: b"", program: b"", own: [0; 512], ids: [0; 6] };
+pub fn me_mut() -> &'static mut Me { unsafe { &mut *core::ptr::addr_of_mut!(ME) } }
 pub fn me() -> &'static Me { unsafe { &*core::ptr::addr_of!(ME) } }
 
 #[no_mangle]
@@ -67,9 +70,15 @@ unsafe extern "C" fn main(sp: *const u64) -> ! {
     let arg = |i: usize| text(*argv.add(i));
     if argc == 3 && arg(1) == b"--self-test" { self_test(arg(2)); }
     if argc < 4 { die(b"usage: harker ROOT PROGRAM ARGV0 [ARGUMENTS...]", 0); }
-    let (again, root) = match arg(1) { [b'+', r @ ..] => (true, r), r => (false, r) };
+    let (again, root) = match arg(1) {
+        [b'+', r @ ..] if r.len() > 66 => {
+            for (id, c) in me_mut().ids.iter_mut().zip(r.chunks_exact(11)) { *id = c[..10].iter().fold(0u32, |n, c| n.wrapping_mul(10).wrapping_add((c - b'0') as u32)); }
+            (true, &r[66..])
+        }
+        r => (false, r),
+    };
     if root.len() < 2 || root[0] != b'/' || root.len() > 1024 { die(b"harker: ROOT has to be a whole path", 0); }
-    let m = &mut *core::ptr::addr_of_mut!(ME);
+    let m = me_mut();
     (m.root, m.program) = (root, arg(2));
     let n = call(READLINKAT, [AT_CWD, c"/proc/self/exe".as_ptr() as u64, m.own.as_mut_ptr() as u64, 511, 0, 0]);
     if n <= 0 { die(b"harker: where is it itself", n); }
