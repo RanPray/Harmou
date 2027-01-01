@@ -57,7 +57,7 @@ bash rust/android/build-apk.sh --unsigned                         # an intermedi
 
 [`rust.yml`](.github/workflows/rust.yml) runs on each push: tests and pictures, Harker on ARM64, the app in an emulator, and the APK signed with the Actions secrets `HARMOU_SIGNING_KEY_B64` and `HARMOU_SIGNING_PASSWORD`. With `[firmware]` in the commit message, or started by hand, it also loads HUAWEI's package, unpacks it and runs its programs in Harker. Nothing of the firmware is kept as an artifact; keep it so, and out of the repository.
 
-To release: raise `versionCode` in `rust/android/AndroidManifest.xml`, write [`RELEASE.md`](rust/android/RELEASE.md), push, and push a tag `v0.1-preview-rN` with the same number. The workflow publishes only when all tests pass.
+**Nothing goes to GitHub Releases until 0.1 is stable** (the owner, 2027-01-01). Until then share the `harmou-apk` artifact of a run on branch `harmou`, and raise `versionCode` in `rust/android/AndroidManifest.xml` before each shared build. r5 was shared from run 53149449838. For the release: write [`RELEASE.md`](rust/android/RELEASE.md) and have a tag `v0.1-preview-rN` with the same number pushed; the workflow publishes only when all tests pass. Claude's cloud sessions may push branches, not tags.
 
 ## Next
 
