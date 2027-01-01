@@ -6,7 +6,7 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace]
-members = ["harker"]
+members = ["harker", "android"]
 resolver = "2"
 
 [dependencies]

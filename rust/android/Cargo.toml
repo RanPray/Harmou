@@ -1,0 +1,15 @@
+[package]
+name = "harmou-android"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+harmou = { path = ".." }
+jni = "0.21.1"
+libc = "0.2"
+ndk-sys = "0.6"
