@@ -160,7 +160,7 @@ impl<'a> Image<'a> {
         // The compact index has three parts: pairs of 4 bytes each up to a multiple of 32, then packs of 16 in 2 bytes each, then pairs again.
         let first = if full { 0 } else { ((32 - base % 32) / 4 % 8).min(total) };
         let middle = if !full && advice & 1 != 0 { (total - first) & !15 } else { 0 };
-        let bytes = if full { total * 8 } else { first * 4 + middle * 2 + (total - first - middle).next_multiple_of(2) * 4 };
+        let bytes = if full { total * 8 } else { first.next_multiple_of(2) * 4 + middle * 2 + (total - first - middle).next_multiple_of(2) * 4 };
         self.check(base, bytes)?;
         let table = self.read(base, bytes as usize)?;
 
@@ -403,6 +403,8 @@ mod tests {
         fs::write(d.join("small"), "a few words").unwrap();
         fs::write(d.join("empty"), "").unwrap();
         fs::write(d.join("text"), (0..90_000).map(|i| format!("line {} of a text\n", i * 7919 % 1000)).collect::<String>()).unwrap();
+        // Every length of the packed index, at every place it can begin.
+        for i in 1..120 { fs::write(d.join(format!("{}{i}", "x".repeat(i % 7))), format!("{i} ").repeat(4096 * (1 + i % 24) / 3)).unwrap(); }
         let mut x = 1u32;
         fs::write(d.join("noise"), (0..300_001).map(|_| { x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (x >> 24) as u8 }).collect::<Vec<_>>()).unwrap();
         let hole = File::create(d.join("hole")).unwrap();
