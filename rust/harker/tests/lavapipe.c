@@ -155,14 +155,24 @@ static VkResult allocate_sets(VkDevice d, const VkDescriptorSetAllocateInfo *i, 
 }
 
 /* HarmonyOS reads what it draws on, also where it did not say so when it made the picture; lavapipe faults then. */
-enum { DRAWN = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, READ = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT };
+enum { DRAWN = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, READ = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, DEPTH = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT };
+static VkImageUsageFlags also(VkImageUsageFlags u) { return u & DEPTH ? u : u & DRAWN ? u | READ | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : u | READ; }
 static VkResult create_image(VkDevice d, const VkImageCreateInfo *c, const VkAllocationCallbacks *a, VkImage *i) {
-    VkImageCreateInfo k = *c; if (k.usage & DRAWN) k.usage |= READ;
+    VkImageCreateInfo k = *c; k.usage = also(k.usage);
     return OF(d, vkCreateImage)(d, &k, a, i);
 }
 static VkResult create_view(VkDevice d, const VkImageViewCreateInfo *c, const VkAllocationCallbacks *a, VkImageView *v) {
-    for (VkBaseOutStructure *p = (void *)c->pNext; p; p = p->pNext) if (p->sType == VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO && ((VkImageViewUsageCreateInfo *)p)->usage & DRAWN) ((VkImageViewUsageCreateInfo *)p)->usage |= READ;
+    for (VkBaseOutStructure *p = (void *)c->pNext; p; p = p->pNext) if (p->sType == VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO) ((VkImageViewUsageCreateInfo *)p)->usage = also(((VkImageViewUsageCreateInfo *)p)->usage);
     return OF(d, vkCreateImageView)(d, c, a, v);
+}
+/* What was written last, for the case that lavapipe faults on it. */
+static void update_sets(VkDevice d, uint32_t n, const VkWriteDescriptorSet *w, uint32_t m, const VkCopyDescriptorSet *c) {
+    static unsigned seen;
+    for (uint32_t i = 0; i < n; i++) if (w[i].descriptorType < 32 && !(__atomic_load_n(&seen, __ATOMIC_RELAXED) >> w[i].descriptorType & 1)) {
+        seen |= 1u << w[i].descriptorType;
+        HiLogPrint(3, 6, 0xD001400, "mshvk", "first write of type %{public}d, %{public}d of them", w[i].descriptorType, w[i].descriptorCount);
+    }
+    OF(d, vkUpdateDescriptorSets)(d, n, w, m, c);
 }
 
 /* Shaders that lavapipe refuses are kept in /data/refused-*.spv. */
@@ -203,7 +213,7 @@ static void *own(const char *name) {
         {"vkGetInstanceProcAddr", vk_icdGetInstanceProcAddr}, {"vkGetDeviceProcAddr", device_function},
         {"vkEnumerateDeviceExtensionProperties", extensions}, {"vkCreateDevice", create_device},
         {"vkGetDeviceQueue", get_queue}, {"vkGetDeviceQueue2", get_queue2}, {"vkCreateSemaphore", create_semaphore}, {"vkCreateFence", create_fence},
-        {"vkCreateInstance", create_instance}, {"vkCreateImage", create_image}, {"vkCreateImageView", create_view}, {"vkCreateDescriptorSetLayout", create_layout}, {"vkAllocateDescriptorSets", allocate_sets},
+        {"vkCreateInstance", create_instance}, {"vkCreateImage", create_image}, {"vkCreateImageView", create_view}, {"vkUpdateDescriptorSets", update_sets}, {"vkCreateDescriptorSetLayout", create_layout}, {"vkAllocateDescriptorSets", allocate_sets},
         {"vkCreateShaderModule", create_module}, {"vkCreateGraphicsPipelines", create_pipelines},
         {"vkImportSemaphoreFdKHR", import_semaphore}, {"vkGetSemaphoreFdKHR", semaphore_file},
         {"vkImportFenceFdKHR", import_fence}, {"vkGetFenceFdKHR", fence_file},
