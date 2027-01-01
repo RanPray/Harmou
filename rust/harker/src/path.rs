@@ -30,7 +30,7 @@ impl Default for Buf { fn default() -> Self { Self::new() } }
 
 /// Android's own files that HarmonyOS' programs use as they are.
 fn from_host(path: &[u8]) -> bool {
-    path == b"/proc" || path.strip_prefix(b"/dev/").is_some_and(|n| matches!(n, b"null" | b"zero" | b"full" | b"random" | b"urandom" | b"tty" | b"ptmx" | b"pts" | b"fd" | b"stdin" | b"stdout" | b"stderr"))
+    path == b"/proc" || path.strip_prefix(b"/dev/").is_some_and(|n| matches!(n, b"null" | b"zero" | b"full" | b"random" | b"urandom" | b"tty" | b"ptmx" | b"pts" | b"fd" | b"stdin" | b"stdout" | b"stderr" | b"kgsl-3d0" | b"mali0"))
 }
 
 /// Puts into `out` where `path` lies for the host. A path that does not begin with "/" is meant from `base`, a path of
@@ -132,6 +132,7 @@ mod tests {
             ("/", "/dev/null", true, "/dev/null"),
             ("/", "/dev/pts/3", true, "/dev/pts/3"),
             ("/", "/dev/binder", true, "/r/dev/binder"),
+            ("/", "/dev/kgsl-3d0", true, "/dev/kgsl-3d0"),
             ("/", "/d/null", true, "/dev/null"),
             ("/", "/me", true, "/proc/self/x"),
             ("/proc", "self/maps", true, "/proc/self/maps"),

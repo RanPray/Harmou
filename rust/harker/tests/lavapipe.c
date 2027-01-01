@@ -52,13 +52,19 @@ static VkResult extensions(VkPhysicalDevice p, const char *layer, uint32_t *n, V
     for (int i = 0; i < 2; i++) { memset(out + have + i, 0, sizeof *out); strcpy(out[have + i].extensionName, MORE[i]); out[have + i].specVersion = 1; }
     return r;
 }
+extern int HiLogPrint(int type, int level, unsigned domain, const char *tag, const char *format, ...);
 static VkResult create_device(VkPhysicalDevice p, const VkDeviceCreateInfo *c, const VkAllocationCallbacks *a, VkDevice *d) {
     const char *names[256];
     VkDeviceCreateInfo k = *c;
     uint32_t n = 0;
     for (uint32_t i = 0; i < c->enabledExtensionCount && n < 256; i++) {
         const char *e = c->ppEnabledExtensionNames[i];
-        if (strcmp(e, MORE[0]) && strcmp(e, MORE[1])) names[n++] = e;
+        int there = 0;
+        static VkExtensionProperties all[300];
+        uint32_t m = 300;
+        ((PFN_vkEnumerateDeviceExtensionProperties)theirs(instance, "vkEnumerateDeviceExtensionProperties"))(p, 0, &m, all);
+        for (uint32_t j = 0; j < m; j++) there |= !strcmp(e, all[j].extensionName);
+        if (there) names[n++] = e; else HiLogPrint(3, 6, 0xD001400, "mshvk", "lavapipe has no %{public}s", e);
     }
     k.enabledExtensionCount = n; k.ppEnabledExtensionNames = names;
     VkResult r = ((PFN_vkCreateDevice)theirs(instance, "vkCreateDevice"))(p, &k, a, d);

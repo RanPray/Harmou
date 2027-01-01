@@ -7,7 +7,7 @@ use crate::shared;
 const CMDLINE: &[u8] = b"ohos.boot.hardware=harmou ohos.boot.sn=0 ohos.boot.mode=normal ohos.boot.reboot_reason=AP_S_COLDBOOT ohos.boot.root_package=true ohos.boot.by=harker\n";
 
 /// Services for what is not there: measuring, HUAWEI's statistics, the secure world, NearLink, and a watchdog that would end it all.
-const NOT_HERE: [&[u8]; 13] = [b"hianalytics", b"hiperf", b"hiprofiler_daemon", b"hiprofiler_plugins", b"hiprofilerd", b"hitrace", b"hiview_upload",
+const NOT_HERE: [&[u8]; 15] = [b"CameraDaemon", b"iSulad", b"hianalytics", b"hiperf", b"hiprofiler_daemon", b"hiprofiler_plugins", b"hiprofilerd", b"hitrace", b"hiview_upload",
     b"hiviewcare_manager_service", b"nearlink_service", b"teecd", b"tlogcat", b"watchdog", b"xperf"];
 
 /// An open file in memory that holds `parts`.
@@ -59,7 +59,7 @@ pub fn open(path: &[u8], flags: u64) -> Option<i64> {
         return label(path, flags);
     }
     if let Some(name) = path.strip_prefix(b"/sys/fs/selinux/") { return selinux(name, flags); }
-    if let Some(name) = path.strip_prefix(b"/system/etc/init/").and_then(|n| n.strip_suffix(b".cfg")) {
+    if let Some(name) = path.strip_prefix(b"/system/etc/init/").or_else(|| path.strip_prefix(b"/chip_prod/etc/init/")).and_then(|n| n.strip_suffix(b".cfg")) {
         return NOT_HERE.contains(&name).then(|| holding(&[b"{\"jobs\":[],\"services\":[]}\n"]));
     }
     match path {

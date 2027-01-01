@@ -20,4 +20,6 @@ for l in "$t"/*; do
 done
 cp "$t"/* "$to/"; mv "$to/libvulkan_lvp.so" "$to/vulkan.lvp.so"
 gcc -shared -fPIC -O1 -nostdlib -fvisibility=hidden -fno-stack-protector -w "$(dirname "$0")/lavapipe.c" -o "$to/vulkan.mali.so"
-patchelf --add-needed libc.so "$to/vulkan.mali.so"; ls -l "$to"
+patchelf --add-needed libc.so --add-needed libhilog.so "$to/vulkan.mali.so"; ls -l "$to"
+# Lavapipe takes files as memory only where it can open this; it then just maps them.
+mkdir -p "$1/dev"; : > "$1/dev/udmabuf"
