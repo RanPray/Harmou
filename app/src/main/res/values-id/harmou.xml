@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="harmou_home">Beranda</string>
+    <string name="harmou_check">Cek perangkat</string>
+    <string name="harmou_requirement">Snapdragon dengan Adreno, Android 12+, dan 30 GB kosong untuk instalasi.</string>
+    <string name="harmou_available">Ruang kosong</string>
+    <string name="harmou_need_more">Kosongkan %1$s lagi untuk melanjutkan.</string>
+    <string name="harmou_storage">Kelola penyimpanan</string>
+    <string name="harmou_recheck">Cek ulang</string>
+    <string name="harmou_pass">Didukung</string>
+    <string name="harmou_attention">Perlu diperiksa</string>
+    <string name="harmou_unsupported">Versi ini butuh Snapdragon 64-bit dengan Adreno dan Linux 4.19 atau lebih baru.</string>
+    <string name="harmou_prepare">Siapkan HarmonyOS</string>
+    <string name="harmou_ready">HarmonyOS siap</string>
+    <string name="harmou_start">Jalankan HarmonyOS</string>
+    <string name="harmou_open">Buka HarmonyOS</string>
+    <string name="harmou_download">Unduh (%1$s)</string>
+    <string name="harmou_import">Impor ZIP firmware</string>
+    <string name="harmou_wrong_zip">Pilih ZIP firmware Pura 70 Pro+ 7.0.0.130.</string>
+    <string name="harmou_language">Bahasa aplikasi</string>
+</resources>

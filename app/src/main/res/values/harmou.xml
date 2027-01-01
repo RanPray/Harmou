@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="harmou_home">Home</string>
+    <string name="harmou_check">Check your phone</string>
+    <string name="harmou_requirement">Snapdragon with Adreno, Android 12+, and 30 GB free for setup.</string>
+    <string name="harmou_available">Free storage</string>
+    <string name="harmou_need_more">Free up %1$s more to continue.</string>
+    <string name="harmou_storage">Manage storage</string>
+    <string name="harmou_recheck">Check again</string>
+    <string name="harmou_pass">Supported</string>
+    <string name="harmou_attention">Needs attention</string>
+    <string name="harmou_unsupported">This build requires a 64-bit Snapdragon with Adreno and Linux 4.19 or later.</string>
+    <string name="harmou_prepare">Prepare HarmonyOS</string>
+    <string name="harmou_ready">HarmonyOS is ready</string>
+    <string name="harmou_start">Start HarmonyOS</string>
+    <string name="harmou_open">Open HarmonyOS</string>
+    <string name="harmou_download">Download (%1$s)</string>
+    <string name="harmou_import">Import firmware ZIP</string>
+    <string name="harmou_wrong_zip">Choose the Pura 70 Pro+ 7.0.0.130 firmware ZIP.</string>
+    <string name="harmou_language">App language</string>
+</resources>

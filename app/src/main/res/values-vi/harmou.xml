@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="harmou_home">Trang chủ</string>
+    <string name="harmou_check">Kiểm tra điện thoại</string>
+    <string name="harmou_requirement">Cần Snapdragon có Adreno, Android 12 trở lên và 30 GB trống để cài đặt.</string>
+    <string name="harmou_available">Dung lượng trống</string>
+    <string name="harmou_need_more">Giải phóng thêm %1$s để tiếp tục.</string>
+    <string name="harmou_storage">Quản lý bộ nhớ</string>
+    <string name="harmou_recheck">Kiểm tra lại</string>
+    <string name="harmou_pass">Được hỗ trợ</string>
+    <string name="harmou_attention">Cần kiểm tra</string>
+    <string name="harmou_unsupported">Bản này cần Snapdragon 64-bit có Adreno và Linux 4.19 trở lên.</string>
+    <string name="harmou_prepare">Chuẩn bị HarmonyOS</string>
+    <string name="harmou_ready">HarmonyOS đã sẵn sàng</string>
+    <string name="harmou_start">Khởi động HarmonyOS</string>
+    <string name="harmou_open">Mở HarmonyOS</string>
+    <string name="harmou_download">Tải xuống (%1$s)</string>
+    <string name="harmou_import">Nhập tệp ZIP firmware</string>
+    <string name="harmou_wrong_zip">Chọn tệp ZIP firmware Pura 70 Pro+ 7.0.0.130.</string>
+    <string name="harmou_language">Ngôn ngữ ứng dụng</string>
+</resources>

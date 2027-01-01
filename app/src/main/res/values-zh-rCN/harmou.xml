@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="harmou_home">首页</string>
+    <string name="harmou_check">检查手机</string>
+    <string name="harmou_requirement">安装需要搭载 Adreno 的骁龙处理器、Android 12 或更高版本，以及 30 GB 可用空间。</string>
+    <string name="harmou_available">可用空间</string>
+    <string name="harmou_need_more">请再释放 %1$s 空间后继续。</string>
+    <string name="harmou_storage">管理存储</string>
+    <string name="harmou_recheck">重新检查</string>
+    <string name="harmou_pass">支持</string>
+    <string name="harmou_attention">需要检查</string>
+    <string name="harmou_unsupported">此版本需要搭载 Adreno 的 64 位骁龙处理器和 Linux 4.19 或更高版本。</string>
+    <string name="harmou_prepare">准备 HarmonyOS</string>
+    <string name="harmou_ready">HarmonyOS 已就绪</string>
+    <string name="harmou_start">启动 HarmonyOS</string>
+    <string name="harmou_open">打开 HarmonyOS</string>
+    <string name="harmou_download">下载（%1$s）</string>
+    <string name="harmou_import">导入固件 ZIP</string>
+    <string name="harmou_wrong_zip">请选择 Pura 70 Pro+ 7.0.0.130 固件 ZIP。</string>
+    <string name="harmou_language">应用语言</string>
+</resources>

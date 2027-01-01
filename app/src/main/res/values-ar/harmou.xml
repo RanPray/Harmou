@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="harmou_home">الرئيسية</string>
+    <string name="harmou_check">فحص الهاتف</string>
+    <string name="harmou_requirement">يلزم Snapdragon مع Adreno وAndroid 12 أو أحدث و30 غيغابايت فارغة للإعداد.</string>
+    <string name="harmou_available">المساحة المتاحة</string>
+    <string name="harmou_need_more">حرر %1$s أخرى للمتابعة.</string>
+    <string name="harmou_storage">إدارة التخزين</string>
+    <string name="harmou_recheck">إعادة الفحص</string>
+    <string name="harmou_pass">مدعوم</string>
+    <string name="harmou_attention">يحتاج إلى مراجعة</string>
+    <string name="harmou_unsupported">يتطلب هذا الإصدار Snapdragon بمعمارية 64 بت مع Adreno وLinux 4.19 أو أحدث.</string>
+    <string name="harmou_prepare">إعداد HarmonyOS</string>
+    <string name="harmou_ready">HarmonyOS جاهز</string>
+    <string name="harmou_start">تشغيل HarmonyOS</string>
+    <string name="harmou_open">فتح HarmonyOS</string>
+    <string name="harmou_download">تنزيل (%1$s)</string>
+    <string name="harmou_import">استيراد ملف ZIP للنظام</string>
+    <string name="harmou_wrong_zip">اختر ملف ZIP للنظام Pura 70 Pro+ 7.0.0.130.</string>
+    <string name="harmou_language">لغة التطبيق</string>
+</resources>

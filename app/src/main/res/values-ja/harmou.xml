@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="harmou_home">ホーム</string>
+    <string name="harmou_check">端末を確認</string>
+    <string name="harmou_requirement">Adreno 搭載の Snapdragon、Android 12 以降、セットアップ用の空き容量 30 GB が必要です。</string>
+    <string name="harmou_available">空き容量</string>
+    <string name="harmou_need_more">続けるにはさらに %1$s の空き容量を確保してください。</string>
+    <string name="harmou_storage">ストレージを管理</string>
+    <string name="harmou_recheck">再確認</string>
+    <string name="harmou_pass">対応</string>
+    <string name="harmou_attention">要確認</string>
+    <string name="harmou_unsupported">このビルドには Adreno を搭載した 64 ビット Snapdragon と Linux 4.19 以降が必要です。</string>
+    <string name="harmou_prepare">HarmonyOS を準備</string>
+    <string name="harmou_ready">HarmonyOS の準備ができました</string>
+    <string name="harmou_start">HarmonyOS を起動</string>
+    <string name="harmou_open">HarmonyOS を開く</string>
+    <string name="harmou_download">ダウンロード（%1$s）</string>
+    <string name="harmou_import">ファームウェア ZIP を読み込む</string>
+    <string name="harmou_wrong_zip">Pura 70 Pro+ 7.0.0.130 のファームウェア ZIP を選んでください。</string>
+    <string name="harmou_language">アプリの言語</string>
+</resources>
