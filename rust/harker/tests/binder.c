@@ -10,6 +10,10 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sched.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -94,6 +98,16 @@ int main(void) {
         CHECK(wait(&st) == child && !st && recvmsg(s[0], &m, 0) == 1 && CMSG_FIRSTHDR(&m)); memcpy(&c, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof c);
         CHECK(c.pid == child && c.uid == 30 && c.gid == 7);
     }
+    if (!fork()) { /* a room of its own, as HarmonyOS makes one for an app; the next program is in it too */
+        const char *b = "/data/box"; int st;
+        CHECK(!mkdir(b, 0755) && !mkdir("/data/box/etc", 0755) && !mkdir("/data/box/bin", 0755) && !mkdir("/data/box/system", 0755) && !mkdir("/data/box/lib", 0755));
+        int out = open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC); CHECK(out >= 0 && !unshare(CLONE_NEWNS));
+        CHECK(!mount(b, b, 0, MS_BIND | MS_REC, 0) && !mount("/etc", "/data/box/etc", 0, MS_BIND | MS_REC, 0) && !mount("/bin", "/data/box/bin", 0, MS_BIND, 0) && !mount("/system", "/data/box/system", 0, MS_BIND, 0) && !mount("/lib", "/data/box/lib", 0, MS_BIND, 0));
+        CHECK(!access("/data/box/etc/name", R_OK) && mount("/nothing", b, 0, MS_BIND, 0) == -1);
+        if (!fork()) { CHECK(!syscall(SYS_pivot_root, b, b) && !umount2(".", MNT_DETACH)); execl("/bin/sh", "sh", "-c", "test -f /etc/name && ! test -e /data && test $(pwd) = / && cd /etc && test $(pwd) = /etc && test -f ../bin/cat", (char *)0); _exit(9); }
+        CHECK(wait(&st) > 0 && !st); CHECK(!setns(out, CLONE_NEWNS) && access("/data/box/etc/name", R_OK)); _exit(0);
+    }
+    { int st; CHECK(wait(&st) > 0 && !st); }
     int up[2]; CHECK(!pipe(up));
     pid_t manager = fork();
     if (!manager) { start(); CHECK(!ioctl(fd, _IOW('b', 7, int), 0)); CHECK(write(up[1], "x", 1) == 1); pthread_t t; for (int i = 0; i < 3; i++) pthread_create(&t, 0, worker, 0); serve(); }

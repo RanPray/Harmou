@@ -7,13 +7,14 @@
 //!     harker ROOT PROGRAM ARGV0 [ARGUMENTS...]
 //!     harker --self-test FOLDER
 //!
-//! A "+" before ROOT, with the users and groups: started by a program of HarmonyOS, so the filter is there already.
+//! A "+" before ROOT, with the users, the groups and the file of its mounts: started by a program of HarmonyOS, so the filter is there already.
 #![no_std]
 #![no_main]
 
 mod elf;
 mod binder;
 mod kernel;
+mod mounted;
 mod shared;
 mod stand_in;
 mod sys;
@@ -75,10 +76,12 @@ unsafe extern "C" fn main(sp: *const u64) -> ! {
     let arg = |i: usize| text(*argv.add(i));
     if argc == 3 && arg(1) == b"--self-test" { self_test(arg(2)); }
     if argc < 4 { die(b"usage: harker ROOT PROGRAM ARGV0 [ARGUMENTS...]", 0); }
+    let mut view = 0;
     let (again, root) = match arg(1) {
-        [b'+', r @ ..] if r.len() > 66 => {
+        [b'+', r @ ..] if r.len() > 77 => {
             for (id, c) in me_mut().ids.iter_mut().zip(r.chunks_exact(11)) { *id = c[..10].iter().fold(0u32, |n, c| n.wrapping_mul(10).wrapping_add((c - b'0') as u32)); }
-            (true, &r[66..])
+            view = r[66..76].iter().fold(0u64, |n, c| n * 10 + (c - b'0') as u64);
+            (true, &r[77..])
         }
         r => (false, r),
     };
@@ -89,6 +92,7 @@ unsafe extern "C" fn main(sp: *const u64) -> ! {
     if n <= 0 { die(b"harker: where is it itself", n); }
 
     shared::attach(root, !again && matches!(m.program, b"/init" | b"/bin/init" | b"/system/bin/init"));
+    if view != 0 { mounted::load(view - 1); call(CLOSE, [view - 1, 0, 0, 0, 0, 0]); }
     sys::answer_signals();
     let program = elf::load(m.program).unwrap_or_else(|e| { say(m.program); die(b": cannot be started", e) });
     let loader = program.loader().map(|l| elf::load(l).unwrap_or_else(|e| { say(l); die(b": the loader cannot be started", e) }));

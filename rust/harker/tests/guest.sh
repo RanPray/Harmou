@@ -7,7 +7,7 @@ t=$(mktemp -d)
 root="$t/root"
 mkdir -p "$root"/{bin,lib,etc,tmp,data,system/bin}
 cp "$(command -v busybox)" "$root/system/bin/busybox"
-for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true chown grep; do ln -s /system/bin/busybox "$root/bin/$n"; done
+for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true chown grep test; do ln -s /system/bin/busybox "$root/bin/$n"; done
 cp -L /lib/ld-musl-aarch64.so.1 "$root/lib/"
 echo inside > "$root/etc/name"
 echo outside > "$t/name"

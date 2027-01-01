@@ -51,6 +51,7 @@ fn label(path: &[u8], flags: u64) -> Option<i64> {
 pub fn open(path: &[u8], flags: u64) -> Option<i64> {
     if path.starts_with(b"/proc/") {
         if path == b"/proc/cmdline" { return Some(holding(&[CMDLINE])); }
+        if path == b"/proc/self/ns/mnt" { return Some(crate::mounted::save(flags & 0o2000000 == 0)); }
         return label(path, flags);
     }
     if let Some(name) = path.strip_prefix(b"/sys/fs/selinux/") { return selinux(name, flags); }

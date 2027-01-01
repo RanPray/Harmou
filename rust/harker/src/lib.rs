@@ -2,6 +2,7 @@
 //! `runtime/` is the program itself.
 #![cfg_attr(not(test), no_std)]
 
+pub mod mounts;
 pub mod path;
 
 /// The oldest Android host Linux kernel supported by Harker's current target.

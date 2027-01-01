@@ -28,6 +28,9 @@ pub struct Shared {
     /// Tells this start of HarmonyOS from others.
     pub mark: AtomicU64,
     pub lock: Lock,
+    /// What is mounted for all.
+    pub mounting: Lock,
+    pub mounts: harker::mounts::Table,
     tasks: [Task; TASKS],
     pub binder: crate::binder::Space,
 }
