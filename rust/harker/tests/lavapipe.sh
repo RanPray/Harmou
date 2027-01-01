@@ -7,7 +7,14 @@ docker run --rm -v "$t:/out" alpine:3.22 sh -ec '
   apk add --no-cache mesa-vulkan-swrast >/dev/null
   cp /usr/lib/libvulkan_lvp.so /out/
   ldd /usr/lib/libvulkan_lvp.so | sed -n "s/.* => \(.*\) (.*/\1/p" | grep -v ld-musl | while read -r l; do cp -L "$l" /out/; done; chmod -R a+rwX /out'
+# What HarmonyOS' C library leaves out, like pthread_cancel, does nothing here.
+libc=$(find "$1/system/lib64" "$1/system/lib" -name 'ld-musl-aarch64.so.1' -type f | head -n 1); [[ -n "$libc" ]]
+names() { nm -D --without-symbol-versions "$@" 2>/dev/null; }
+comm -23 <(names --undefined-only "$t"/* | awk '$1 == "U" {print $2}' | sort -u) <(names --defined-only "$t"/* "$libc" | awk 'NF == 3 {print $3}' | sort -u) > "$t.left"
+echo "left out: $(tr '\n' ' ' < "$t.left")"
+sed 's/.*/long &(void) { return 0; }/' "$t.left" | gcc -shared -fPIC -nostdlib -fno-builtin -w -Wl,-soname,libleft.so -x c - -o "$t/libleft.so"
 for l in "$t"/*; do
+    [[ "$l" == */libleft.so ]] || patchelf --add-needed libleft.so "$l"
     patchelf --set-rpath /vendor/lib64/passthrough "$l"
     patchelf --replace-needed libc.musl-aarch64.so.1 libc.so "$l"
 done
