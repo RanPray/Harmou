@@ -70,9 +70,10 @@ static VkResult create_device(VkPhysicalDevice p, const VkDeviceCreateInfo *c, c
     VkResult r = ((PFN_vkCreateDevice)theirs(instance, "vkCreateDevice"))(p, &k, a, d);
     if (r) return r;
     of_device = (PFN_vkGetDeviceProcAddr)theirs(instance, "vkGetDeviceProcAddr");
-    OF(*d, vkGetDeviceQueue)(*d, 0, 0, &queue);
     return r;
 }
+static void get_queue(VkDevice d, uint32_t family, uint32_t i, VkQueue *q) { OF(d, vkGetDeviceQueue)(d, family, i, q); if (*q) queue = *q; }
+static void get_queue2(VkDevice d, const VkDeviceQueueInfo2 *i, VkQueue *q) { OF(d, vkGetDeviceQueue2)(d, i, q); if (*q) queue = *q; }
 static PFN_vkVoidFunction device_function(VkDevice d, const char *name) { void *f = own(name); return f ? (PFN_vkVoidFunction)f : of_device(d, name); }
 
 /* A chain without the wish to hand the thing on as a file. */
@@ -121,7 +122,7 @@ static void *own(const char *name) {
     static const struct { const char *name; void *f; } all[] = {
         {"vkGetInstanceProcAddr", vk_icdGetInstanceProcAddr}, {"vkGetDeviceProcAddr", device_function},
         {"vkEnumerateDeviceExtensionProperties", extensions}, {"vkCreateDevice", create_device},
-        {"vkCreateSemaphore", create_semaphore}, {"vkCreateFence", create_fence},
+        {"vkGetDeviceQueue", get_queue}, {"vkGetDeviceQueue2", get_queue2}, {"vkCreateSemaphore", create_semaphore}, {"vkCreateFence", create_fence},
         {"vkImportSemaphoreFdKHR", import_semaphore}, {"vkGetSemaphoreFdKHR", semaphore_file},
         {"vkImportFenceFdKHR", import_fence}, {"vkGetFenceFdKHR", fence_file},
         {"vkGetPhysicalDeviceExternalSemaphoreProperties", semaphore_properties}, {"vkGetPhysicalDeviceExternalSemaphorePropertiesKHR", semaphore_properties},

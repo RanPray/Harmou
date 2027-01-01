@@ -19,7 +19,7 @@ cat > "$root/../run.sh" <<'S'
 cd "$2"; [[ -z "${3:-}" ]] || { "$3" "$2" "$2/../seen" 720 1600 320 > "$2/../screen.log" 2>&1 & mkfifo "$2/../hands"; "$4" "$2/.." 720 1600 <> "$2/../hands" & sleep 2; }
 "$1" "$2" /system/bin/init init > /dev/null 2>&1 &
 # Where a program faults, for as often as it does.
-[[ -z "${FAULT:-}" ]] || (for _ in $(seq 2); do until p=$(pgrep -f "^harker.*$FAULT" | head -n 1); [[ -n "$p" ]]; do sleep 0.1; done; timeout 50 gdb -q -batch -p "$p" -x "$5" 2>&1 | grep -v '^\[\(New\|Thread\)\|^warning' | tail -n 60; done) > "$2/../fault.log" &
+[[ -z "${FAULT:-}" ]] || (for _ in 1; do until p=$(pgrep -f "^harker.*$FAULT" | head -n 1); [[ -n "$p" ]]; do sleep 0.1; done; timeout 65 gdb -q -batch -p "$p" -x "$5" 2>&1 | grep -v '^\[\(New\|Thread\)\|^warning' | tail -n 60; done) > "$2/../fault.log" &
 # Its log is read while it runs: it is gone with the last of it.
 for i in $(seq 7); do sleep 10; timeout 9 "$1" "$2" /system/bin/hilog hilog -x > "$2/../hilog.new" 2>/dev/null; [[ $(wc -l < "$2/../hilog.new") -lt 50 ]] || cat "$2/../hilog.new" >> "$2/../hilog.all"; done
 echo "-- what runs after 75 seconds"; ps -eo args --no-headers | sed "s#^harker [^ ]* ##" | grep -v '^ps \|^sed \|^sleep \|run.sh\|without_android\|examples/machine' | cut -c1-110 | sort | uniq -c | sort -rn
