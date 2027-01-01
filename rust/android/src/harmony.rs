@@ -29,12 +29,33 @@ fn lay(dir: &Path, version: &str) -> io::Result<()> {
     if fs::read_to_string(&mark).is_ok_and(|v| v == version) { return Ok(()); }
     let all = android::asset(c"lay.tar").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this APK has no drivers"))?;
     // HUAWEI's own graphics driver would be found first.
-    for f in fs::read_dir(root.join("vendor/etc/vulkan/icd.d"))?.flatten() { fs::remove_file(f.path())?; }
+    for f in fs::read_dir(root.join("vendor/etc/vulkan/icd.d"))? { fs::remove_file(f?.path())?; }
+    // Several stock EGL/GLES names point at the same vendor blob. Remove the links
+    // themselves before the overlay is written, so these libraries stay separate.
+    const GRAPHICS: [&str; 4] = ["libEGL_impl.so", "libGLESv1_impl.so", "libGLESv2_impl.so", "libGLESv3_impl.so"];
+    let vendor = root.join("vendor/lib64");
+    for directory in ["passthrough", "chipsetsdk"] {
+        for name in GRAPHICS {
+            match fs::remove_file(vendor.join(directory).join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
     let mut tar = Command::new("/system/bin/tar").args(["-x", "-f", "-", "-C"]).arg(&root).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let written = io::Write::write_all(&mut tar.stdin.take().unwrap(), &all);
     let end = tar.wait_with_output()?;
     if !end.status.success() { return Err(io::Error::other(format!("tar: {}", String::from_utf8_lossy(&end.stderr).trim()))); }
     written?;
+    for name in GRAPHICS {
+        let path = vendor.join("passthrough").join(name);
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(io::Error::other(format!("missing Mesa graphics library: {name}")));
+        }
+    }
+    log::info!("HarmonyOS graphics overlay installed: Mesa EGL/GLES and Vulkan bridge");
     fs::write(mark, version)
 }
 

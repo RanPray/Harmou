@@ -72,7 +72,13 @@ jobs:
       - name: Lay the drivers over it
         run: |
           root="$RUNNER_TEMP/harmony/root"; ls -l "$root/vendor/etc/vulkan/icd.d" "$root/vendor/lib64/passthrough" "$root/vendor/lib64/chipsetsdk" | head -n 150
-          if [ -d build/native ]; then rm -f "$root"/vendor/etc/vulkan/icd.d/*; cp -a build/native/. "$root/"; bash rust/harker/tests/lavapipe.sh "$root"; fi
+          if [ -d build/native ]; then rm -f "$root"/vendor/etc/vulkan/icd.d/*; cp -a --remove-destination build/native/. "$root/"; bash rust/harker/tests/lavapipe.sh "$root"; fi
+          for name in libEGL_impl.so libGLESv1_impl.so libGLESv2_impl.so libGLESv3_impl.so; do
+            driver="$root/vendor/lib64/passthrough/$name"
+            test -s "$driver" && test ! -L "$driver" || { echo "::error::Not a standalone Mesa library: $name"; exit 1; }
+            cmp "build/native/vendor/lib64/passthrough/$name" "$driver"
+          done
+          echo "Verified all four Mesa EGL/GLES files in the firmware"
           cp -a "$RUNNER_TEMP/lay/." "$root/"
       - if: contains(github.event.head_commit.message, '[look')
         run: bash rust/harker/tests/look.sh "$RUNNER_TEMP/harmony/root"
