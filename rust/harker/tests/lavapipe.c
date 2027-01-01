@@ -123,7 +123,9 @@ static void fence_properties(VkPhysicalDevice p, const VkPhysicalDeviceExternalF
 
 /* What lavapipe has to say goes to HarmonyOS' log. */
 static VkBool32 told(VkDebugUtilsMessageSeverityFlagBitsEXT how, VkDebugUtilsMessageTypeFlagsEXT kind, const VkDebugUtilsMessengerCallbackDataEXT *d, void *u) {
-    static unsigned n; if (n++ < 400) HiLogPrint(3, 6, 0xD001400, "mshvk", "lavapipe: %{public}s", d->pMessage ? d->pMessage : "");
+    static unsigned n; char line[600]; strncpy(line, d->pMessage ? d->pMessage : "", 599); line[599] = 0;
+    for (char *c = line; *c; c++) if (*c == '\n') *c = '|';
+    if (n++ < 400) HiLogPrint(3, 6, 0xD001400, "mshvk", "lavapipe: %{public}s", line);
     return 0;
 }
 static VkResult create_instance(const VkInstanceCreateInfo *c, const VkAllocationCallbacks *a, VkInstance *i) {
@@ -152,15 +154,34 @@ static VkResult allocate_sets(VkDevice d, const VkDescriptorSetAllocateInfo *i, 
     return OF(d, vkAllocateDescriptorSets)(d, i, s);
 }
 
+/* HarmonyOS reads what it draws on, also where it did not say so when it made the picture; lavapipe faults then. */
+enum { DRAWN = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, READ = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT };
+static VkResult create_image(VkDevice d, const VkImageCreateInfo *c, const VkAllocationCallbacks *a, VkImage *i) {
+    VkImageCreateInfo k = *c; if (k.usage & DRAWN) k.usage |= READ;
+    return OF(d, vkCreateImage)(d, &k, a, i);
+}
+static VkResult create_view(VkDevice d, const VkImageViewCreateInfo *c, const VkAllocationCallbacks *a, VkImageView *v) {
+    for (VkBaseOutStructure *p = (void *)c->pNext; p; p = p->pNext) if (p->sType == VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO && ((VkImageViewUsageCreateInfo *)p)->usage & DRAWN) ((VkImageViewUsageCreateInfo *)p)->usage |= READ;
+    return OF(d, vkCreateImageView)(d, c, a, v);
+}
+
 /* Shaders that lavapipe refuses are kept in /data/refused-*.spv. */
 static struct { VkShaderModule m; void *code; size_t size; } modules[4096];
 static unsigned last_module;
 static VkResult create_module(VkDevice d, const VkShaderModuleCreateInfo *c, const VkAllocationCallbacks *a, VkShaderModule *m) {
+    /* HarmonyOS' shaders write "ArrayStride 0" where the distance means nothing; Mesa wants none then. drivers/mesa has a patch for it. */
+    VkShaderModuleCreateInfo without = *c; const uint32_t *in = c->pCode; uint32_t words = c->codeSize / 4, n = 5, *code = malloc(c->codeSize);
+    if (code && words > 5) {
+        memcpy(code, in, 20);
+        for (uint32_t i = 5; i < words && in[i] >> 16; i += in[i] >> 16) { uint32_t len = in[i] >> 16; if (i + len > words) break; if (in[i] == (4 << 16 | 71) && in[i + 2] == 6 && !in[i + 3]) continue; memcpy(code + n, in + i, len * 4); n += len; }
+        without.pCode = code; without.codeSize = n * 4; c = &without;
+    }
     VkResult r = OF(d, vkCreateShaderModule)(d, c, a, m);
     if (!r) {
         unsigned i = __atomic_fetch_add(&last_module, 1, __ATOMIC_RELAXED) % 4096;
         void *k = malloc(c->codeSize); if (k) { memcpy(k, c->pCode, c->codeSize); free(modules[i].code); modules[i].m = *m; modules[i].size = c->codeSize; modules[i].code = k; }
     }
+    free(code);
     return r;
 }
 static VkResult create_pipelines(VkDevice d, VkPipelineCache cache, uint32_t n, const VkGraphicsPipelineCreateInfo *c, const VkAllocationCallbacks *a, VkPipeline *out) {
@@ -182,7 +203,7 @@ static void *own(const char *name) {
         {"vkGetInstanceProcAddr", vk_icdGetInstanceProcAddr}, {"vkGetDeviceProcAddr", device_function},
         {"vkEnumerateDeviceExtensionProperties", extensions}, {"vkCreateDevice", create_device},
         {"vkGetDeviceQueue", get_queue}, {"vkGetDeviceQueue2", get_queue2}, {"vkCreateSemaphore", create_semaphore}, {"vkCreateFence", create_fence},
-        {"vkCreateInstance", create_instance}, {"vkCreateDescriptorSetLayout", create_layout}, {"vkAllocateDescriptorSets", allocate_sets},
+        {"vkCreateInstance", create_instance}, {"vkCreateImage", create_image}, {"vkCreateImageView", create_view}, {"vkCreateDescriptorSetLayout", create_layout}, {"vkAllocateDescriptorSets", allocate_sets},
         {"vkCreateShaderModule", create_module}, {"vkCreateGraphicsPipelines", create_pipelines},
         {"vkImportSemaphoreFdKHR", import_semaphore}, {"vkGetSemaphoreFdKHR", semaphore_file},
         {"vkImportFenceFdKHR", import_fence}, {"vkGetFenceFdKHR", fence_file},
