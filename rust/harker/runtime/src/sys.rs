@@ -9,7 +9,7 @@ const SIGSYS: u64 = 31;
 const SIGSYS_BIT: u64 = 1 << (SIGSYS - 1);
 
 /// Sorted, for the filter.
-const OURS: [u64; 79] = [
+const OURS: [u64; 81] = [
     GETCWD, MKNODAT, MKDIRAT, UNLINKAT, SYMLINKAT, LINKAT, RENAMEAT, STATFS, TRUNCATE, FACCESSAT, CHDIR, FCHMODAT, FCHOWNAT, FCHOWN, OPENAT,
     READLINKAT, NEWFSTATAT, UTIMENSAT, SIGACTION, SIGPROCMASK,
     143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, SOCKET, BIND, CONNECT, SENDTO, SETSOCKOPT, GETSOCKOPT, RECVMSG, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
@@ -20,13 +20,15 @@ const OURS: [u64; 79] = [
     // who goes first
     119, 140, 274,
     GETPID, GETPPID, KILL, 130, TGKILL, SET_TID_ADDRESS,
-    SECCOMP,
+    SECCOMP, TIMERFD_CREATE, FSTAT,
 ];
 /// What prctl is asked that an app may not: the set of capabilities, the bits about them, its memory's borders, and filters.
 const RIGHTS: [u64; 8] = [8, 22, 23, 24, 27, 28, 35, 47];
 
 #[repr(C)]
 struct Step { code: u16, yes: u8, no: u8, value: u32 }
+/// The ioctls answered here: of binder, the access tokens, ashmem, files that are sealed, and the signing of code.
+const LETTERS: [u8; 5] = [b'b', b'A', 0x77, b'f', b'k'];
 /// Private, and without room set aside.
 const BINDER_MAP: u32 = 0x4002;
 
@@ -40,12 +42,12 @@ pub fn filter() -> i64 {
     const TRAP: u32 = 0x0003_0000;
     const AND: u16 = 0x54;
     const N: usize = OURS.len();
-    let mut f: [Step; N + 22 + 2 + RIGHTS.len()] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
+    let mut f: [Step; N + 21 + LETTERS.len() + RIGHTS.len()] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
     let mut at = 0;
     let mut step = |code: u16, value: u32, to: usize| { f[at] = Step { code, yes: if to > 0 { (to - at - 1) as u8 } else { 0 }, no: 0, value }; at += 1; };
     // Where the parts begin: these are looked at further, and this finds out where a call comes from.
     const IOCTLS: usize = N + 5;
-    const MAPS: usize = IOCTLS + 6;
+    const MAPS: usize = IOCTLS + 3 + LETTERS.len();
     const ASKS: usize = MAPS + 3;
     const ORIGIN: usize = ASKS + 2 + RIGHTS.len();
     step(LOAD, 0, 0);
@@ -54,12 +56,10 @@ pub fn filter() -> i64 {
     step(EQUAL, MMAP as u32, MAPS);
     step(EQUAL, PRCTL as u32, ASKS);
     step(ANSWER, ALLOW, 0);
-    // Only the letters of binder, of the access tokens and of ashmem, so that the GPU's requests cost nothing.
+    // Only some letters, so that the GPU's requests cost nothing.
     step(LOAD, 24, 0);
     step(AND, 0xff00, 0);
-    step(EQUAL, (b'b' as u32) << 8, ORIGIN);
-    step(EQUAL, (b'A' as u32) << 8, ORIGIN);
-    step(EQUAL, 0x7700, ORIGIN);
+    for letter in LETTERS { step(EQUAL, (letter as u32) << 8, ORIGIN); }
     step(ANSWER, ALLOW, 0);
     // Only the way in which binder's users map it.
     step(LOAD, 40, 0);
@@ -251,6 +251,7 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             let mut r = if open { call(n, a) } else { at(0, !flag(flags, NO_FOLLOW))? };
             // Android refuses an app this one; the older has no flags.
             if r == ENOSYS && n == FACCESSAT2 && !open { r = call(FACCESSAT, [AT_CWD, out.zero() as u64, a[2], 0, 0, 0]); }
+            if r == 0 && n == NEWFSTATAT && open { stand_in::looks_like(a[0], a[2] as *mut u32); }
             if r == 0 && (n == NEWFSTATAT || n == STATX) { owner(n, a, if open { None } else { Some(out.zero() as u64) }); }
             r
         }
@@ -285,7 +286,7 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         GETPID | GETPPID | SET_TID_ADDRESS => shared::seen(call(n, a)),
         KILL | 130 => call(n, [shared::real(a[0] as i32 as i64) as u64, a[1], 0, 0, 0, 0]),
         TGKILL => call(n, [shared::real(a[0] as i32 as i64) as u64, shared::real(a[1] as i32 as i64) as u64, a[2], 0, 0, 0]),
-        IOCTL => binder::ioctl(a[0], a[1] as u32, a[2]).or_else(|| stand_in::ashmem(a[0], a[1] as u32, a[2])).unwrap_or_else(|| call(n, a)),
+        IOCTL => binder::ioctl(a[0], a[1] as u32, a[2]).or_else(|| stand_in::ioctl(a[0], a[1] as u32, a[2])).unwrap_or_else(|| call(n, a)),
         MMAP => binder::mmap(a).unwrap_or_else(|| call(n, a)),
         // Only what is shown a second time elsewhere changes paths (`mounted.rs`). Of rooms of its own a process gets that
         // for mounts; the others are said to be made.
@@ -348,8 +349,7 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             len as i64
         }
         // An app's process is one Android user. Who it is for HarmonyOS is remembered here, and handed on by `exec`.
-        // shortcut: whom a file belongs to is remembered for folders alone, and fstat does not tell it; the latter would
-        // cost a signal for each opened file until the C library's calls are rewritten.
+        // shortcut: whom a file belongs to is remembered for folders alone.
         FCHOWNAT => {
             if flag(4, EMPTY) && given(a[1])?.is_empty() { return Ok(give_to(None, a[0], a[2], a[3])); }
             place(a[0], given(a[1])?, !flag(4, NO_FOLLOW), &mut out, &mut rest)?;
@@ -400,6 +400,13 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         PRCTL if a[0] == 22 && a[1] == 2 && a[2] == 0 => EFAULT,
         PRCTL if a[0] == 23 => 1,
         PRCTL | SECCOMP => 0,
+        // Clocks that wake a sleeping phone are Android's alone: these run without waking it.
+        TIMERFD_CREATE => call(n, [match a[0] { 8 | 10 | 11 => 0, 9 => 7, c => c }, a[1], 0, 0, 0, 0]),
+        FSTAT => {
+            let r = call(n, a);
+            if r == 0 { stand_in::looks_like(a[0], a[1] as *mut u32); owner(NEWFSTATAT, [a[0], 0, a[1], 0, 0, 0], None); }
+            r
+        }
         // Android's filter hands over what it has newer calls for.
         202 => call(242, [a[0], a[1], a[2], 0, 0, 0]),
         // The kernel's news of devices, which no app hears: a socket on which none come.

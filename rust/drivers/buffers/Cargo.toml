@@ -1,0 +1,13 @@
+[package]
+name = "buffers"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "display_buffer_vdi_impl"
+crate-type = ["cdylib"]
+
+[dependencies]
+link = { path = "../link" }

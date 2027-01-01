@@ -63,16 +63,56 @@ pub fn open(path: &[u8], flags: u64) -> Option<i64> {
         b"/vendor/etc/fstab.harmou" => Some(holding(&[b"/dev/harmou/misc /misc none none nofail\n"])),
         // With seals, as its users may forbid further writing.
         b"/dev/ashmem" => Some(call(MEMFD, [c"ashmem".as_ptr() as u64, 2 | flags >> 19 & 1, 0, 0, 0, 0])),
-        b"/dev/access_token_id" | b"/dev/code_sign" => Some(holding(&[])),
+        b"/dev/code_sign" => Some(call(MEMFD, [c"code_sign".as_ptr() as u64, flags >> 19 & 1, 0, 0, 0, 0])),
+        b"/dev/access_token_id" => Some(holding(&[])),
         _ => None,
     }
 }
 
-/// The questions to /dev/ashmem, which is a file in memory here.
-pub unsafe fn ashmem(fd: u64, what: u32, arg: u64) -> Option<i64> {
+/// Whether an open file is the one in memory that stands in for a device.
+fn is(fd: u64, name: &[u8]) -> bool {
+    let mut link = [0u8; 32];
+    call(READLINKAT, [AT_CWD, crate::sys::fd_name(fd as u32).as_ptr() as u64, link.as_mut_ptr() as u64, 32, 0, 0]) > 0 && link.strip_prefix(b"/memfd:").is_some_and(|l| l.starts_with(name))
+}
+
+/// HarmonyOS asks whether /dev/ashmem is a device. `st`: what fstat told.
+pub unsafe fn looks_like(fd: u64, st: *mut u32) {
+    // A file without a name, as each in memory is.
+    if *st.add(4) & 0o170000 != 0o100000 || *st.add(5) != 0 || !is(fd, b"ashmem") { return; }
+    *st.add(4) = 0o020000 | *st.add(4) & 0o7777;
+    *(st.add(8) as *mut u64) = 10 << 8 | 58;
+}
+
+/// Files that the kernel would seal when they are installed (fs-verity), and the devices that are files in memory here.
+pub unsafe fn ioctl(fd: u64, what: u32, arg: u64) -> Option<i64> {
+    const MARK: &core::ffi::CStr = c"user.harker.sealed";
+    match what {
+        // To seal one, in Linux' way and in HarmonyOS'. Android lets no app do it: it is marked, and the app's folder guards it.
+        0x4080_6685 | 0x4080_66c8 => {
+            let mut st = [0u32; 32];
+            if call(FSTAT, [fd, st.as_mut_ptr() as u64, 0, 0, 0, 0]) != 0 { return None; }
+            let rights = st[4] as u64 & 0o7777;
+            // An attribute needs the right to write.
+            if rights & 0o200 == 0 { call(FCHMOD, [fd, rights | 0o200, 0, 0, 0, 0]); }
+            call(7, [fd, MARK.as_ptr() as u64, c"1".as_ptr() as u64, 1, 0, 0]);
+            if rights & 0o200 == 0 { call(FCHMOD, [fd, rights, 0, 0, 0, 0]); }
+            return Some(0);
+        }
+        // What is noted about a file, whether it is sealed among it.
+        0x8008_6601 => {
+            let mut flags = 0u64;
+            call(IOCTL, [fd, what as u64, &mut flags as *mut _ as u64, 0, 0, 0]);
+            let mut mark = 0u8;
+            if call(10, [fd, MARK.as_ptr() as u64, &mut mark as *mut _ as u64, 1, 0, 0]) == 1 { flags |= 0x10_0000; }
+            *(arg as *mut u32) = flags as u32;
+            return Some(0);
+        }
+        _ => {}
+    }
+    if what >> 8 & 0xff == b'k' as u32 { return is(fd, b"code_sign").then_some(0); }
+    if what >> 8 & 0xff != 0x77 { return None; }
     const SEAL: u64 = 1033;
     const SEALS: u64 = 1034;
-    if what >> 8 & 0xff != 0x77 { return None; }
     Some(match what & 0xff {
         // Its name, and how it is pinned: not kept.
         1 | 2 | 7 | 8 | 9 | 10 => 0,

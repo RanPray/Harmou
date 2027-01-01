@@ -98,6 +98,10 @@ int main(void) {
         CHECK(wait(&st) == child && !st && recvmsg(s[0], &m, 0) == 1 && CMSG_FIRSTHDR(&m)); memcpy(&c, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof c);
         CHECK(c.pid == child && c.uid == 30 && c.gid == 7);
     }
+    { /* shared memory as HarmonyOS makes it */
+        int m = open("/dev/ashmem", O_RDWR | O_CLOEXEC); struct stat st; CHECK(m >= 0 && !fstat(m, &st) && S_ISCHR(st.st_mode) && !ioctl(m, _IOW(0x77, 3, size_t), 8192) && ioctl(m, _IO(0x77, 4)) == 8192); close(m);
+        m = open("/etc/name", O_RDONLY); unsigned f = 0; CHECK(!fstat(m, &st) && S_ISREG(st.st_mode) && !st.st_uid && !ioctl(m, 0x40806685, &st) && !ioctl(m, 0x80086601, &f) && f & 0x100000); close(m);
+    }
     if (!fork()) { /* a room of its own, as HarmonyOS makes one for an app; the next program is in it too */
         const char *b = "/data/box"; int st;
         CHECK(!mkdir(b, 0755) && !mkdir("/data/box/etc", 0755) && !mkdir("/data/box/bin", 0755) && !mkdir("/data/box/system", 0755) && !mkdir("/data/box/lib", 0755));
