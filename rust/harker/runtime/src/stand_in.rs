@@ -47,6 +47,19 @@ fn label(path: &[u8], flags: u64) -> Option<i64> {
     Some(holding(if flags & 3 == 0 && &name[at + 6..] == b"current" { &[b"u:r:init:s0\0"] } else { &[] }))
 }
 
+/// How a process was started, without Harker's own words before it: HarmonyOS' libraries go by the name they find there.
+fn started(path: &[u8]) -> Option<i64> {
+    path.strip_suffix(b"/cmdline").filter(|p| p.len() > 6)?;
+    let mut name = harker::path::Buf::new();
+    name.add(path).ok()?;
+    let fd = call(OPENAT, [AT_CWD, name.zero() as u64, 0o2000000, 0, 0, 0]);
+    if fd < 0 { return Some(fd); }
+    let mut all = [0u8; 4096];
+    let n = call(63, [fd as u64, all.as_mut_ptr() as u64, 4096, 0, 0, 0]).max(0) as usize;
+    call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
+    Some(holding(&[harker::own_words(&all[..n], crate::me().root)]))
+}
+
 /// `path`: as HarmonyOS knows it.
 pub fn open(path: &[u8], flags: u64) -> Option<i64> {
     if path.starts_with(b"/proc/") {
@@ -56,7 +69,7 @@ pub fn open(path: &[u8], flags: u64) -> Option<i64> {
             return Some(if made >= 0 { made } else { holding(&[CMDLINE]) });
         }
         if path == b"/proc/self/ns/mnt" { return Some(crate::mounted::save(flags & 0o2000000 == 0)); }
-        return label(path, flags);
+        return label(path, flags).or_else(|| started(path));
     }
     if let Some(name) = path.strip_prefix(b"/sys/fs/selinux/") { return selinux(name, flags); }
     if let Some(name) = path.strip_prefix(b"/system/etc/init/").or_else(|| path.strip_prefix(b"/chip_prod/etc/init/")).and_then(|n| n.strip_suffix(b".cfg")) {

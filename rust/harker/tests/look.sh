@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # What a question about HarmonyOS' own files needs, without a start: look.sh ROOT. Changes with the question.
 cd "$1" || exit 1
-find . -iname '*code_crypto*' -o -iname '*code_decrypt*' -o -iname '*bootvideo*' -o -iname '*bootpic*' | head -n 20
-lib=$(find . -name 'libinstalls.z.so' | head -n 1); ls -l "$lib"
-strings -n 5 "$lib" | grep -iE 'crypt|dlsym|metadata' | head -n 120
-nm -DC --undefined-only "$lib" | grep -iE 'crypt|dlsym|verif' | head -n 40
-grep -rl 'code_crypto_metadata' system vendor chip_prod sys_prod 2>/dev/null | head -n 20
+lib=$(find . -name 'libhicollie.z.so' | head -n 1); ls -l "$lib"
+strings -t x -n 4 "$lib" | grep -iE 'proc|spawn|ipc|proxy|foundation|beta|param|const\.' | head -n 90
+objdump -dC --no-show-raw-insn "$lib" > "$1/../dis"; grep -n 'SetIPCProxyLimit' "$1/../dis" | head
+n=$(grep -n 'bl.*SetIPCProxyLimit' "$1/../dis" | head -n 1 | cut -d: -f1); sed -n "$((n - 110)),$((n + 6))p" "$1/../dis"
