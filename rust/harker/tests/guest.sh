@@ -67,7 +67,7 @@ same 'echo new > /data/file && mv /data/file /data/other && cat /data/other && l
 same 'mkdir -p /data/a/b && touch /data/a/b/c && ls /data/a/b' c
 same 'mkdir /data/own && chown 1000:2000 /data/own && stat -c "%u %g" /data/own && chown :3 /data/own && stat -c "%u %g" /data/own /etc/name; chown 1 /nothing || true' $'1000 2000\n1000 3\n0 0\nchown: /nothing: No such file or directory'
 same '/bin/hello argument; echo " $?"' '/bin/hello inside 8 1 argument word 7'
-same 'mkdir -p /data/a_folder_with_a_name_that_makes_the_whole_of_it_longer_than_a_socket_can_have && cd /data/a_folder*/ && /bin/hello s /data/a_folder*/sock && ls && test -S sock && echo socket' $'0 sock\nsock2\nsocket'
+same 'mkdir -p /data/a_folder_with_a_name_that_makes_the_whole_of_it_longer_than_a_socket_can_have && cd /data/a_folder*/ && /bin/hello s $PWD/sock && ls && test -S sock && echo socket' $'0 sock\nsock2\nsocket'
 same '/bin/hello @' '1 20 30 4000000000 -1 0 uid=20 gid=7'
 same 'cd /bin; ./hello; echo " $?"' '/bin/hello inside 8 1 - word 7'
 same '/bin/script one' 'script /bin/script one'
