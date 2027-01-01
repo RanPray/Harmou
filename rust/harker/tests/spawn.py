@@ -16,5 +16,6 @@ def name(path, off):
     i = bisect.bisect(seen[path], (off, chr(0x10ffff))) - 1
     return f'{seen[path][i][1]}+{off - seen[path][i][0]:#x}' if i >= 0 else hex(off)
 for w in way:
+    w &= (1 << 48) - 1 # return addresses are signed
     m = next((m for m in maps if m[0] <= w < m[1]), None)
-    if w: print(hex(w), m and os.path.basename(m[3]), m and os.path.exists(m[3]) and name(m[3], w - m[0] + m[2]))
+    if w: print(hex(w - m[0] + m[2]) if m else '', hex(w), m and os.path.basename(m[3]), m and os.path.exists(m[3]) and name(m[3], w - m[0] + m[2]))
