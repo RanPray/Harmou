@@ -5,11 +5,19 @@ edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
 
+[features]
+# For pictures in an emulator: takes its graphics for an Adreno. Never in an APK for people.
+emulator = []
+
 [lib]
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 harmou = { path = ".." }
+android_logger = "0.15"
 jni = "0.21.1"
 libc = "0.2"
-ndk-sys = "0.6"
+log = "0.4"
+pollster = "0.4"
+wgpu = "31"
+winit = { version = "0.30.12", features = ["android-native-activity"] }

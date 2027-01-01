@@ -19,6 +19,10 @@ The app shows the full list with all texts under Settings › Licenses, from `ap
 | The Android robot, changed: the app's icon | `app/src/main/res/drawable/front.xml`, `docs/header.svg`, `docs/social.svg` and `.png` | CC BY 3.0, Google |
 | HarmonyOS Sans, the lettering in the header and the preview (outlines; the font itself is not included) | `docs/header.svg`, `docs/social.svg` and `.png` | HarmonyOS Sans Fonts License Agreement, Huawei Device Co., Ltd. |
 | Headers of musl, Linux (Adreno's and Mali's drivers among them), Vulkan, GCC's libstdc++, zlib and zstd | `tools/sysroot.sh` | MIT; GPL 2.0 with the syscall note; Apache 2.0; GPL 3.0 with the runtime library exception; Zlib; BSD 3-Clause |
+| Androi, by RanPray and contributors: the renderer's method, the layout and motion of the interface | `rust/src/gfx.rs`, `atlas.rs`, `text.rs`, `shape.wgsl`, `ui.rs` | GPL-3.0, used here under section 13 of the GPL with the AGPL-3.0 |
+| Inter, the lettering | `rust/assets/fonts/` | SIL OFL 1.1, text beside it |
+| Lucide, the icons | `rust/assets/icons/` | ISC, text beside them |
+| Rust crates (winit, wgpu, resvg, rustybuzz and others) | `rust/Cargo.lock` | MIT, Apache 2.0, BSD, Zlib, MPL 2.0 |
 | Jetpack Compose, AndroidX, Kotlin and what they bring | Gradle | Apache 2.0 |
 | Shizuku-API 13.1.5 | Gradle | MIT, Copyright (c) 2021 RikkaApps: `app/src/main/assets/licenses/shizuku-api.txt` |
 | Gradle Wrapper | `gradle/wrapper/` | Apache 2.0 |

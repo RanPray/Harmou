@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Tests Harker on ARM64 Linux: programs of another root, static and with musl's loader, have to behave as if that root were "/".
+#   guest.sh HARKER      needs busybox-static and musl-tools; leaves its folder under /tmp
+set -euo pipefail
+harker=$(realpath "$1")
+t=$(mktemp -d)
+root="$t/root"
+mkdir -p "$root"/{bin,lib,etc,tmp,data,system/bin}
+cp "$(command -v busybox)" "$root/system/bin/busybox"
+for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true; do ln -s /system/bin/busybox "$root/bin/$n"; done
+cp -L /lib/ld-musl-aarch64.so.1 "$root/lib/"
+echo inside > "$root/etc/name"
+echo outside > "$t/name"
+cat > "$t/hello.c" <<'C'
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static _Thread_local double own = 1.5;
+static void *work(void *p) { own *= 2; struct stat s; *(int *)p = own == 3.0 && !stat("/etc/name", &s); return 0; }
+int main(int c, char **v) {
+    sigset_t all; sigfillset(&all); sigprocmask(SIG_SETMASK, &all, 0); /* must not shut Harker out */
+    FILE *f = fopen("/etc/name", "r"); char b[20] = {0}; if (!f || !fgets(b, 20, f)) return 2;
+    int ok[8], n = 0; pthread_t t[8];
+    for (int i = 0; i < 8; i++) pthread_create(t + i, 0, work, ok + i);
+    for (int i = 0; i < 8; i++) { pthread_join(t[i], 0); n += ok[i]; }
+    char self[99] = {0}; if (readlink("/proc/self/exe", self, 98) < 0) return 3;
+    errno = 0; int bad = access((char *)8, 0) == -1 && errno == EFAULT;
+    printf("%s %s %d %d %s %s", self, b[0] == 'i' ? "inside" : "outside", n, bad, c > 1 ? v[1] : "-", getenv("WORD")); fflush(stdout); return 7;
+}
+C
+musl-gcc -O2 -o "$root/bin/hello" "$t/hello.c" -lpthread
+printf '#!/bin/sh -e\necho "script $0 $1"\n' > "$root/bin/script"; chmod +x "$root/bin/script"
+failed=0
+same() {
+    local got; got=$(WORD=word PATH=/bin timeout 20 "$harker" "$root" /bin/sh sh -c "$1" 2>&1) || got+=" [status $?]"
+    if [[ "$got" == "$2" ]]; then printf 'ok: %s\n' "$1"; else printf 'FAILED: %s\n  wanted: %s\n  got:    %s\n' "$1" "$2" "$got"; failed=1; fi
+}
+same 'cat /etc/name' inside
+same 'cat ../../../../../etc/name; cd /etc && cat name; cat ../../name || echo none' $'inside\ninside\ncat: can\'t open \'../../name\': No such file or directory\nnone'
+same 'pwd; cd /system/bin; pwd' $'/\n/system/bin'
+same 'id -u' 0
+same 'readlink /bin/ls; readlink -f /bin/ls' $'/system/bin/busybox\n/system/bin/busybox'
+same 'echo new > /data/file && mv /data/file /data/other && cat /data/other && ln -s /data/other /tmp/l && cat /tmp/l && rm /data/other /tmp/l && ls /data' $'new\nnew'
+same 'mkdir -p /data/a/b && touch /data/a/b/c && ls /data/a/b' c
+same '/bin/hello argument; echo " $?"' '/bin/hello inside 8 1 argument word 7'
+same 'cd /bin; ./hello; echo " $?"' '/bin/hello inside 8 1 - word 7'
+same '/bin/script one' 'script /bin/script one'
+same 'seq 1 2000 | wc -l; echo x > /dev/null; ls /dev/null' $'2000\n/dev/null'
+same '/bin/nothing; echo $?' $'sh: /bin/nothing: not found\n127'
+same 'for i in $(seq 1 200); do /bin/true || echo bad; done; echo done' done
+"$harker" --self-test "$t"
+if [[ -e "$t/harker-self-test" ]]; then echo "FAILED: the self-test left its file"; failed=1; fi
+time PATH=/bin "$harker" "$root" /bin/sh sh -c 'for i in $(seq 1 500); do /bin/true; done'
+exit $failed

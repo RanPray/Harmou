@@ -1,0 +1,6 @@
+# Without floating point registers: Harker answers calls in the middle of programs that keep values in them.
+[build]
+target = "aarch64-unknown-none-softfloat"
+
+[target.aarch64-unknown-none-softfloat]
+rustflags = ["-Crelocation-model=static", "-Clink-arg=--image-base=0x2000000000", "-Clink-arg=-zmax-page-size=16384", "-Clink-arg=-zseparate-code", "-Clink-arg=-ztext"]

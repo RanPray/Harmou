@@ -11,21 +11,40 @@ tools=$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail
 platform=$(find "$sdk/platforms" -name android.jar | sort -V | tail -1)
 host_tag=linux-x86_64
 if [[ $(uname -s) == Darwin ]]; then host_tag=darwin-x86_64; fi
-linker="$ndk/toolchains/llvm/prebuilt/$host_tag/bin/aarch64-linux-android31-clang"
+abi=${HARMOU_ABI:-arm64-v8a}
+case "$abi" in
+    arm64-v8a) target=aarch64-linux-android ;;
+    # Only for the test in an emulator; Harker has no x86.
+    x86_64) target=x86_64-linux-android ;;
+    *) printf 'Unknown HARMOU_ABI %s\n' "$abi" >&2; exit 2 ;;
+esac
+linker="$ndk/toolchains/llvm/prebuilt/$host_tag/bin/${target}31-clang"
 [[ -x "$linker" && -x "$tools/aapt2" && -f "$platform" ]]
 
 out="$root/build/rust-android"
-mkdir -p "$out/lib/arm64-v8a"
+mkdir -p "$out"
+# A new folder for each build, so that nothing of an earlier one gets into the APK.
+stage=$(mktemp -d "$out/build.XXXXXXXX")
+mkdir -p "$stage/lib/$abi"
 export CARGO_TARGET_DIR="$out/cargo"
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$linker"
-cargo build --locked --manifest-path "$root/rust/Cargo.toml" --release --package harmou-android --target aarch64-linux-android
-cp "$CARGO_TARGET_DIR/aarch64-linux-android/release/libharmou_android.so" "$out/lib/arm64-v8a/"
+name=$(printf %s "$target" | tr 'a-z-' 'A-Z_')
+export "CARGO_TARGET_${name}_LINKER=$linker"
+# Phones with memory pages of 16 KB load only libraries aligned to them.
+RUSTFLAGS="-Clink-arg=-Wl,-z,max-page-size=16384" cargo build --locked --manifest-path "$root/rust/Cargo.toml" \
+    --release --package harmou-android --target "$target" ${HARMOU_FEATURES:+--features "$HARMOU_FEATURES"}
+cp "$CARGO_TARGET_DIR/$target/release/libharmou_android.so" "$stage/lib/$abi/"
+if [[ "$abi" == arm64-v8a ]]; then
+    # A program of its own; Android unpacks and lets run only what is named like a library.
+    (cd "$root/rust/harker/runtime" && cargo build --locked --release)
+    cp "$CARGO_TARGET_DIR/aarch64-unknown-none-softfloat/release/harker" "$stage/lib/$abi/libharker.so"
+fi
+cargo run --quiet --locked --manifest-path "$root/rust/android/dex/Cargo.toml" -- "$stage/classes.dex"
 
 android="$root/rust/android"
-"$tools/aapt2" compile --dir "$android/res" -o "$out/resources.zip"
-"$tools/aapt2" link -o "$out/unsigned.apk" -I "$platform" --manifest "$android/AndroidManifest.xml" "$out/resources.zip"
-(cd "$out" && zip -q unsigned.apk lib/arm64-v8a/libharmou_android.so)
-"$tools/zipalign" -f -P 16 4 "$out/unsigned.apk" "$out/aligned.apk"
+"$tools/aapt2" compile --dir "$android/res" -o "$stage/resources.zip"
+"$tools/aapt2" link -o "$stage/unsigned.apk" -I "$platform" --manifest "$android/AndroidManifest.xml" "$stage/resources.zip"
+(cd "$stage" && zip -q unsigned.apk classes.dex lib/"$abi"/*.so)
+"$tools/zipalign" -f -P 16 4 "$stage/unsigned.apk" "$out/aligned.apk"
 
 if [[ ${1:-} != --unsigned ]]; then
     bash "$android/sign-apk.sh"

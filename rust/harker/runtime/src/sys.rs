@@ -1,0 +1,273 @@
+//! The calls that Harker answers in the place of Android's kernel: those with a path, those about who the process is,
+//! the start of another program, and those that could switch off the signal all of this arrives by.
+use crate::elf;
+use crate::kernel::*;
+use crate::{me, BASE, SPAN};
+use harker::path::{inside, resolve, Buf, MAX};
+
+const SIGSYS: u64 = 31;
+const SIGSYS_BIT: u64 = 1 << (SIGSYS - 1);
+
+/// Sorted, for the filter.
+const OURS: [u64; 47] = [
+    GETCWD, MKNODAT, MKDIRAT, UNLINKAT, SYMLINKAT, LINKAT, RENAMEAT, STATFS, TRUNCATE, FACCESSAT, CHDIR, FCHMODAT, FCHOWNAT, FCHOWN, OPENAT,
+    READLINKAT, NEWFSTATAT, UTIMENSAT, SIGACTION, SIGPROCMASK,
+    143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
+    // extended attributes by path
+    5, 6, 8, 9, 11, 12,
+];
+
+#[repr(C)]
+struct Step { code: u16, yes: u8, no: u8, value: u32 }
+
+/// From now on, and in every program started from here, `OURS` raise SIGSYS unless Harker itself makes them.
+pub fn filter() -> i64 {
+    const LOAD: u16 = 0x20;
+    const EQUAL: u16 = 0x15;
+    const AT_LEAST: u16 = 0x35;
+    const ANSWER: u16 = 0x06;
+    const ALLOW: u32 = 0x7fff_0000;
+    const TRAP: u32 = 0x0003_0000;
+    const N: usize = OURS.len();
+    let mut f: [Step; N + 8] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
+    f[0] = Step { code: LOAD, yes: 0, no: 0, value: 0 };
+    for (i, n) in OURS.iter().enumerate() { f[1 + i] = Step { code: EQUAL, yes: (N - i) as u8, no: 0, value: *n as u32 }; }
+    // f[N + 1] allows all others. Then: where does the call come from?
+    f[N + 2] = Step { code: LOAD, yes: 0, no: 0, value: 12 };
+    f[N + 3] = Step { code: EQUAL, yes: 0, no: 3, value: (BASE >> 32) as u32 };
+    f[N + 4] = Step { code: LOAD, yes: 0, no: 0, value: 8 };
+    f[N + 5] = Step { code: AT_LEAST, yes: 1, no: 0, value: SPAN as u32 };
+    f[N + 7] = Step { code: ANSWER, yes: 0, no: 0, value: TRAP };
+    #[repr(C)]
+    struct Program { len: u16, steps: *const Step }
+    let p = Program { len: f.len() as u16, steps: f.as_ptr() };
+    match call(PRCTL, [38, 1, 0, 0, 0, 0]) { 0 => call(PRCTL, [22, 2, &p as *const _ as u64, 0, 0, 0]), e => e }
+}
+
+/// What the kernel takes for sigaction.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Action { handler: u64, flags: u64, restorer: u64, mask: u64 }
+
+/// The part of a signal's frame that is needed here.
+#[repr(C)]
+struct Context { flags: u64, link: u64, stack: [u64; 3], mask: u64, _rest: [u8; 120], _pad: u64, fault: u64, x: [u64; 31], sp: u64, pc: u64, state: u64 }
+
+pub fn answer_signals() {
+    extern "C" { fn back(); }
+    // With details, on the program's signal stack, again while one is handled, and calls it broke off go on.
+    let a = Action { handler: on_call as *const () as u64, flags: 0x4 | 0x0800_0000 | 0x4000_0000 | 0x1000_0000 | 0x0400_0000, restorer: back as *const () as u64, mask: 0 };
+    let e = call(SIGACTION, [SIGSYS, &a as *const _ as u64, 0, 8, 0, 0]);
+    if e != 0 { die(b"harker: no signals", e); }
+    call(SIGPROCMASK, [1, &SIGSYS_BIT as *const _ as u64, 0, 8, 0, 0]);
+}
+
+unsafe extern "C" fn on_call(_: i32, info: *const i32, c: &mut Context) {
+    // Only from a filter, not from another process.
+    if *info.add(2) != 1 { return; }
+    if c.pc.wrapping_sub(BASE) < SPAN {
+        // Android's own filter refused a call that Harker passed on.
+        c.x[0] = ENOSYS as u64;
+        return;
+    }
+    let a = [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]];
+    c.x[0] = if c.x[8] == SIGPROCMASK { mask(&mut c.mask, a) } else { answer(c.x[8], a) } as u64;
+}
+
+/// The mask that holds after this signal is the one in its frame. SIGSYS stays out of it: blocked, it would end the process.
+unsafe fn mask(now: &mut u64, [how, new, old, size, ..]: [u64; 6]) -> i64 {
+    if size != 8 || new != 0 && how > 2 { return -22; }
+    let was = *now;
+    if new != 0 {
+        let mut set = 0u64;
+        if !copy_in(new, &mut set) { return EFAULT; }
+        *now = match how { 0 => was | set, 1 => was & !set, _ => set } & !SIGSYS_BIT;
+    }
+    if old != 0 && !copy_out(old, &was) { return EFAULT; }
+    0
+}
+
+/// Memory of the program, which may not be there: the kernel looks, by way of a pipe.
+fn copy(from: u64, to: u64, len: usize) -> bool {
+    let mut ends = [0i32; 2];
+    if call(59, [ends.as_mut_ptr() as u64, 0o2000000, 0, 0, 0, 0]) != 0 { return false; }
+    let good = call(WRITE_, [ends[1] as u64, from, len as u64, 0, 0, 0]) == len as i64 && call(63, [ends[0] as u64, to, len as u64, 0, 0, 0]) == len as i64;
+    for e in ends { call(CLOSE, [e as u64, 0, 0, 0, 0, 0]); }
+    good
+}
+fn copy_in<T: Copy>(from: u64, to: &mut T) -> bool { copy(from, to as *mut T as u64, size_of::<T>()) }
+fn copy_out<T: Copy>(to: u64, from: &T) -> bool { copy(from as *const T as u64, to, size_of::<T>()) }
+
+/// A path the program gives, checked by the kernel first: it answers EFAULT for what is no memory of the program.
+unsafe fn given(p: u64) -> Result<&'static [u8], i64> {
+    if p == 0 || call(FACCESSAT, [AT_CWD, p, 0, 0, 0, 0]) == EFAULT { return Err(EFAULT); }
+    Ok(text(p))
+}
+
+/// Where a path of HarmonyOS lies for Android.
+pub fn place(dir: u64, path: &[u8], last: bool, out: &mut Buf, rest: &mut Buf) -> Result<(), i64> {
+    let mut link = |p: *const u8, to: &mut [u8; MAX]| match call(READLINKAT, [AT_CWD, p as u64, to.as_mut_ptr() as u64, MAX as u64 - 1, 0, 0]) { n if n >= 0 => Some(n as usize), _ => None };
+    let root = me().root;
+    let mut base = Buf::new();
+    if path.first() != Some(&b'/') {
+        // The folder it is meant from: the process' own, or an open one.
+        let n = if dir as i32 == AT_CWD as i32 { call(GETCWD, [base.room().as_mut_ptr() as u64, MAX as u64, 0, 0, 0, 0]) - 1 } else {
+            let mut name = *b"/proc/self/fd/\0\0\0\0\0\0\0\0\0\0\0";
+            number(dir as u32, &mut name[14..]);
+            call(READLINKAT, [AT_CWD, name.as_ptr() as u64, base.room().as_mut_ptr() as u64, MAX as u64 - 1, 0, 0])
+        };
+        if n < 0 { return Err(if dir as i32 == AT_CWD as i32 { n } else { -9 }); }
+        base.set_len(n as usize);
+    }
+    let from = match inside(root, base.get()) { Some(p) => p, None => base.get() };
+    resolve(root, from, path, last, out, rest, &mut link).map_err(|e| -(e as i64))
+}
+
+fn number(mut n: u32, to: &mut [u8]) {
+    let mut digits = [0u8; 10];
+    let mut i = 10;
+    loop { i -= 1; digits[i] = b'0' + (n % 10) as u8; n /= 10; if n == 0 { break; } }
+    to[..10 - i].copy_from_slice(&digits[i..]);
+}
+
+const NO_FOLLOW: u64 = 0x100;
+const FOLLOW: u64 = 0x400;
+const EMPTY: u64 = 0x1000;
+
+pub unsafe fn answer(n: u64, a: [u64; 6]) -> i64 {
+    match try_answer(n, a) { Ok(r) | Err(r) => r }
+}
+
+unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
+    let (mut out, mut rest) = (Buf::new(), Buf::new());
+    // (folder, path) in two arguments from `i` on, put in the place where they lie.
+    let mut at = |i: usize, last: bool| -> Result<i64, i64> {
+        place(a[i], given(a[i + 1])?, last, &mut out, &mut rest)?;
+        let mut b = a;
+        (b[i], b[i + 1]) = (AT_CWD, out.zero() as u64);
+        Ok(call(n, b))
+    };
+    let flag = |i: usize, f: u64| a[i] & f != 0;
+    Ok(match n {
+        OPENAT => at(0, !flag(2, 0o100000) && a[2] & 0o300 != 0o300)?,
+        // Programs fall back to openat.
+        OPENAT2 => ENOSYS,
+        MKDIRAT | UNLINKAT | MKNODAT => at(0, false)?,
+        FACCESSAT | FCHMODAT => at(0, true)?,
+        FACCESSAT2 | NEWFSTATAT | STATX | UTIMENSAT => {
+            let flags = if n == STATX { 2 } else { 3 };
+            // Without a path the open file itself is meant.
+            if a[1] == 0 || flag(flags, EMPTY) && given(a[1])?.is_empty() { call(n, a) } else { at(0, !flag(flags, NO_FOLLOW))? }
+        }
+        READLINKAT => {
+            let path = given(a[1])?;
+            if path.is_empty() { return Ok(call(n, a)); }
+            if path == b"/proc/self/exe" { return Ok(give(me().program, a[2], a[3])); }
+            let r = at(0, false)?;
+            // A link of /proc names a place of Android's: told as HarmonyOS knows it.
+            if r > 0 && out.get().starts_with(b"/proc/") && r < a[3] as i64 {
+                let found = core::slice::from_raw_parts(a[2] as *const u8, r as usize);
+                rest.cut(0);
+                if let Some(p) = inside(me().root, found) { rest.add(p).map_err(|e| -(e as i64))?; return Ok(give(rest.get(), a[2], a[3])); }
+            }
+            r
+        }
+        SYMLINKAT => {
+            place(a[1], given(a[2])?, false, &mut out, &mut rest)?;
+            call(n, [a[0], AT_CWD, out.zero() as u64, 0, 0, 0])
+        }
+        LINKAT | RENAMEAT | RENAMEAT2 => {
+            let mut to = Buf::new();
+            place(a[0], given(a[1])?, n == LINKAT && flag(4, FOLLOW), &mut out, &mut rest)?;
+            place(a[2], given(a[3])?, false, &mut to, &mut rest)?;
+            call(n, [AT_CWD, out.zero() as u64, AT_CWD, to.zero() as u64, if n == LINKAT { 0 } else { a[4] }, 0])
+        }
+        CHDIR | STATFS | TRUNCATE | 5 | 6 | 8 | 9 | 11 | 12 => {
+            // Of each pair of attribute calls the second looks at a link itself.
+            place(AT_CWD, given(a[0])?, !matches!(n, 6 | 9 | 12), &mut out, &mut rest)?;
+            call(n, [out.zero() as u64, a[1], a[2], a[3], a[4], a[5]])
+        }
+        GETCWD => {
+            let n = call(GETCWD, [out.room().as_mut_ptr() as u64, MAX as u64, 0, 0, 0, 0]);
+            if n < 0 { return Err(n); }
+            out.set_len(n as usize - 1);
+            let path = inside(me().root, out.get()).unwrap_or(out.get());
+            if a[1] < path.len() as u64 + 1 { return Err(-34); }
+            rest.cut(0);
+            rest.add(path).map_err(|e| -(e as i64))?;
+            if !copy(rest.zero() as u64, a[0], path.len() + 1) { return Err(EFAULT); }
+            path.len() as i64 + 1
+        }
+        // An app's process is one Android user; for HarmonyOS it is root. shortcut: the owners and users that
+        // HarmonyOS sets are not remembered, its services need that (Droidmony's sys.cc has it in shared memory).
+        FCHOWNAT => { given(a[1])?; 0 }
+        FCHOWN | GETUID..=GETEGID | SETREGID..=147 | 149 | 151 | SETFSGID | SETGROUPS | 158 => 0,
+        GETRESUID | GETRESGID => if a[..3].iter().all(|p| copy_out(*p, &0u32)) { 0 } else { EFAULT },
+        SIGACTION => {
+            if a[0] == SIGSYS {
+                if a[2] != 0 && !copy_out(a[2], &Action { handler: 0, flags: 0, restorer: 0, mask: 0 }) { return Err(EFAULT); }
+                return Ok(0);
+            }
+            if a[1] == 0 { return Ok(call(n, a)); }
+            let mut new = Action { handler: 0, flags: 0, restorer: 0, mask: 0 };
+            if !copy_in(a[1], &mut new) { return Err(EFAULT); }
+            new.mask &= !SIGSYS_BIT;
+            call(n, [a[0], &new as *const _ as u64, a[2], a[3], 0, 0])
+        }
+        EXECVE => exec(a[0], a[1], a[2], &mut out, &mut rest)?,
+        _ => call(n, a),
+    })
+}
+
+/// A link's text for the program: cut to its room, without a zero.
+fn give(s: &[u8], to: u64, room: u64) -> i64 {
+    let n = s.len().min(room as usize);
+    if n == 0 { return -22; }
+    if copy(s.as_ptr() as u64, to, n) { n as i64 } else { EFAULT }
+}
+
+/// Another program in this process: Harker once more, which then starts it.
+unsafe fn exec(path: u64, argv: u64, env: u64, out: &mut Buf, rest: &mut Buf) -> Result<i64, i64> {
+    let asked = given(path)?;
+    place(AT_CWD, asked, true, out, rest)?;
+    let host = out.zero() as u64;
+    let e = call(FACCESSAT, [AT_CWD, host, 1, 0, 0, 0]);
+    if e != 0 { return Err(e); }
+    let fd = call(OPENAT, [AT_CWD, host, 0o2000000, 0, 0, 0]);
+    if fd < 0 { return Err(fd); }
+    let mut line = [0u8; 256];
+    let program = elf::is_program(fd as u64);
+    let script = if program { None } else { elf::script(fd as u64, &mut line) };
+    call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
+    if !program && script.is_none() { return Err(ENOEXEC); }
+
+    let mut count = 0;
+    if argv != 0 { while *(argv as *const u64).add(count) != 0 { count += 1; } }
+    // The program's name as HarmonyOS knows it: a relative one would mean another file once the folder changes.
+    let known = inside(me().root, out.get()).ok_or(ENOEXEC)?;
+    let root = me().root;
+    let (texts, size) = (8 * (count as u64 + 8), 8 * (count as u64 + 8) + (root.len() + known.len() + 520) as u64);
+    // shortcut: after vfork the mapping stays behind in the parent, a few KB for each start; give it back when that adds up.
+    let list = map(0, size, READ | WRITE, PRIVATE | ANONYMOUS, -1, 0)?;
+    let (mut i, mut t) = (0, list + texts);
+    let mut text = |parts: &[&[u8]]| { let at = t; for p in parts { core::ptr::copy_nonoverlapping(p.as_ptr(), t as *mut u8, p.len()); t += p.len() as u64; } t += 1; at };
+    let mut put = |v: u64| { *(list as *mut u64).add(i) = v; i += 1; };
+    put(text(&[b"harker"]));
+    put(text(&[b"+", root]));
+    let name = text(&[known]);
+    if let Some((by, more)) = script {
+        let by = text(&[&line[by]]);
+        put(by);
+        put(by);
+        if !more.is_empty() { put(text(&[&line[more]])); }
+        put(if asked[0] == b'/' { path } else { name });
+    } else {
+        put(name);
+        put(if count > 0 { *(argv as *const u64) } else { name });
+    }
+    for k in 1..count { put(*(argv as *const u64).add(k)); }
+    put(0);
+    let e = call(EXECVE, [me().own.as_ptr() as u64, list, env, 0, 0, 0]);
+    call(MUNMAP, [list, size, 0, 0, 0, 0]);
+    Err(e)
+}

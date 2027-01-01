@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Opens the app in a running emulator, goes through its pages, imports and prepares a made-up package, and keeps pictures:
+#   test-emulator.sh APK PACKAGE.zip FOLDER
+set -euo pipefail
+apk=$1 package=$2 out=$3
+app=app.harmou.android
+mkdir -p "$out"
+density=$(adb shell wm density | grep -o '[0-9]*$' | tail -1)
+size=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1)
+# Places are in the app's own measure.
+width=$((${size%x*} * 160 / density)) height=$((${size#*x} * 160 / density))
+end() { adb logcat -d > "$out/logcat.txt"; adb exec-out screencap -p > "$out/end.png"; printf '%s\n' "$1" >&2; exit 1; }
+shot() { sleep "${2:-2}"; adb exec-out screencap -p > "$out/$1.png"; adb shell pidof "$app" > /dev/null || end "the app has ended before $1"; }
+tap() { adb shell input tap $(($1 * density / 160)) $(($2 * density / 160)); }
+wait_for() { for _ in $(seq 60); do if adb logcat -d -s Harmou | grep -q "$1"; then return; fi; sleep 1; done; end "never said: $1"; }
+# Presses what another app shows under a text.
+press() {
+    local at a b c d
+    for _ in $(seq 15); do
+        adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+        at=$(adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -m1 "text=\"$1\"" | sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p') || true
+        if [[ -n "$at" ]]; then read -r a b c d <<< "$at"; adb shell input tap $(((a + c) / 2)) $(((b + d) / 2)); return; fi
+        sleep 1
+    done
+    end "not on the screen: $1"
+}
+adb install -r "$apk"
+adb push "$package" /sdcard/Download/update_full_base.zip
+adb logcat -c
+adb shell am start -W -n "$app/.HarmouActivity"
+shot 1-welcome 8
+bottom=$((height - 24 - 16 - 27))
+tap $((width / 2)) $bottom; shot 2-check
+tap $((width * 3 / 4)) $bottom; shot 3-firmware
+tap $((width / 2)) $bottom; shot 4-home
+bar=$((height - 24 - 10 - 32))
+tap $((width / 2)) $bar; shot 5-device
+tap $((width * 5 / 6)) $bar; shot 6-settings
+tap $((width / 6)) $bar; sleep 1
+# The buttons of the firmware card on the home page, under the status bar.
+top=$(($(adb shell dumpsys window | grep -m1 -oE 'type=statusBars frame=\[0,0\]\[[0-9]+,[0-9]+' | grep -o '[0-9]*$' || echo $((24 * density / 160))) * 160 / density))
+tap $((width * 3 / 4)) $((top + 566)); shot 7-picker 4
+press update_full_base.zip
+wait_for Import; shot 8-ready 4
+tap $((width / 2)) $((top + 590)); shot 9-preparing 1
+wait_for "prepared in"; shot 10-prepared 3
+adb shell input keyevent KEYCODE_HOME; sleep 2
+adb shell am start -W -n "$app/.HarmouActivity"; shot 11-again 3
+adb shell cmd locale set-app-locales "$app" --locales ar || true
+shot 12-arabic 3
+adb logcat -d > "$out/logcat.txt"
+if grep -A3 -E "FATAL EXCEPTION|Fatal signal" "$out/logcat.txt" | grep -q "$app"; then exit 1; fi

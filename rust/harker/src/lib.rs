@@ -1,4 +1,8 @@
-//! Host checks for Harker, Harmou's Rust user-space runtime.
+//! The parts of Harker, Harmou's Rust user-space runtime, that need no system: the kernel check and HarmonyOS' paths.
+//! `runtime/` is the program itself.
+#![cfg_attr(not(test), no_std)]
+
+pub mod path;
 
 /// The oldest Android host Linux kernel supported by Harker's current target.
 pub const MIN_KERNEL: (u32, u32) = (4, 19);

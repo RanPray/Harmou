@@ -10,6 +10,13 @@ pub enum Locale {
 }
 
 impl Locale {
+    pub const ALL: [Self; 7] = [Self::English, Self::Indonesian, Self::Arabic, Self::Japanese, Self::Vietnamese, Self::ChineseSimplified, Self::ChineseTraditional];
+
+    /// The language's name in itself.
+    pub fn name(self) -> &'static str {
+        ["English", "Bahasa Indonesia", "العربية", "日本語", "Tiếng Việt", "简体中文", "繁體中文"][self as usize]
+    }
+
     /// Resolve Android's ordered locale list, skipping any unsupported entries.
     pub fn from_android_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Self {
         tags.into_iter()

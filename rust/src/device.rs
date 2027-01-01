@@ -1,58 +1,62 @@
+//! What Harmou needs, held against what the phone has.
+use crate::ui::{Check, Level};
+
 pub const MIN_ANDROID_API: u32 = 31;
 pub const MIN_INSTALL_BYTES: u64 = 30_000_000_000;
+/// Android counts only what it can use: of 6 GB that a phone is sold with, hardware keeps a part.
+pub const MIN_MEMORY: u64 = 4 << 30;
 
-/// Values collected by the Android host. An absent value must not pass a required check.
-pub struct DeviceInfo<'a> {
-    pub android_api: u32,
-    pub kernel_release: &'a str,
-    pub supports_arm64: bool,
-    pub soc_manufacturer: &'a str,
-    pub soc_model: &'a str,
-    pub has_kgsl: bool,
-    pub available_install_bytes: Option<u64>,
-}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Gpu { Adreno, Mali, Other }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Compatibility {
+/// Values read from the phone. An absent one does not pass its check.
+pub struct Device {
+    pub chip: String,
     pub arm64: bool,
-    pub qualcomm_graphics_candidate: bool,
-    pub android_supported: bool,
-    pub kernel_supported: bool,
-    /// Bytes still required, or no value when the install volume could not be read.
-    pub install_shortfall: Option<u64>,
+    pub gpu: Gpu,
+    pub gpu_name: String,
+    pub memory: Option<u64>,
+    pub free: Option<u64>,
+    pub android_api: u32,
+    pub android: String,
+    pub kernel: String,
+    /// Whether Harker's own test passed here, once it has run.
+    pub harker: Option<bool>,
+    pub installed: bool,
 }
 
-impl Compatibility {
-    /// Eligibility to attempt a boot. Actual Adreno compatibility is checked by the runtime.
-    pub fn can_try_start(&self) -> bool {
-        self.arm64
-            && self.qualcomm_graphics_candidate
-            && self.android_supported
-            && self.kernel_supported
-    }
-
-    pub fn can_install(&self) -> bool {
-        self.can_try_start() && self.install_shortfall == Some(0)
-    }
+pub fn checks(d: &Device) -> Vec<Check> {
+    let gb = |v: Option<u64>| v.map_or("—".into(), |b| format!("{:.1} GB", b as f64 / 1e9));
+    let row = |icon, title, value: String, good: bool, notes: [&'static str; 2]| Check { icon, title, value, note: notes[!good as usize], level: if good { Level::Ok } else { Level::Fail } };
+    let (gpu, gpu_level) = match d.gpu { Gpu::Adreno => ("gpu_ok", Level::Ok), Gpu::Mali => ("gpu_mali", Level::Warn), Gpu::Other => ("gpu_bad", Level::Fail) };
+    let mut all = vec![
+        row("cpu", "processor", d.chip.clone(), d.arm64, ["chip_ok", "chip_bad"]),
+        Check { icon: "monitor-smartphone", title: "gpu", value: d.gpu_name.clone(), note: gpu, level: gpu_level },
+        row("memory-stick", "RAM", gb(d.memory), d.memory.is_some_and(|m| m > MIN_MEMORY), ["ram_ok", "ram_min"]),
+        row("hard-drive", "storage_row", gb(d.free), d.installed || d.free.is_some_and(|f| f >= MIN_INSTALL_BYTES), ["storage_ok", "storage_min"]),
+        row("smartphone", "Android", d.android.clone(), d.android_api >= MIN_ANDROID_API, ["android_ok", "android_bad"]),
+        row("terminal", "Kernel", d.kernel.split('-').next().unwrap_or("—").into(), harker::supports_host_kernel(&d.kernel), ["kernel_ok", "kernel_bad"]),
+    ];
+    // Room can be made, so it does not rule the phone out.
+    if all[3].level == Level::Fail { all[3].level = Level::Warn; }
+    if let Some(ok) = d.harker { all.push(row("layers", "harker", String::new(), ok, ["harker_ok", "harker_bad"])); }
+    all
 }
 
-impl DeviceInfo<'_> {
-    pub fn compatibility(&self) -> Compatibility {
-        let manufacturer = self.soc_manufacturer.trim();
-        let model = self.soc_model.trim();
-        let reports_snapdragon = manufacturer.eq_ignore_ascii_case("Qualcomm")
-            || manufacturer.eq_ignore_ascii_case("QTI")
-            || model
-                .get(.."Snapdragon".len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Snapdragon"));
-        Compatibility {
-            arm64: self.supports_arm64,
-            qualcomm_graphics_candidate: reports_snapdragon || self.has_kgsl,
-            android_supported: self.android_api >= MIN_ANDROID_API,
-            kernel_supported: harker::supports_host_kernel(self.kernel_release),
-            install_shortfall: self
-                .available_install_bytes
-                .map(|bytes| MIN_INSTALL_BYTES.saturating_sub(bytes)),
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_passes_is_called_good() {
+        let mut d = Device { chip: "SM8735".into(), arm64: true, gpu: Gpu::Adreno, gpu_name: "Adreno".into(), memory: Some(7_500_000_000), free: Some(40_000_000_000), android_api: 36, android: "16".into(), kernel: "6.6.30-android15-8".into(), harker: Some(true), installed: false };
+        assert!(checks(&d).iter().all(|c| c.level == Level::Ok));
+        (d.free, d.gpu) = (Some(29_999_999_999), Gpu::Mali);
+        let c = checks(&d);
+        assert_eq!((c[1].level, c[3].level, c[3].note), (Level::Warn, Level::Warn, "storage_min"));
+        d.installed = true;
+        assert_eq!(checks(&d)[3].level, Level::Ok);
+        (d.memory, d.kernel, d.harker, d.arm64) = (None, "4.14.117".into(), Some(false), false);
+        assert_eq!(checks(&d).iter().filter(|c| c.level == Level::Fail).count(), 4);
     }
 }

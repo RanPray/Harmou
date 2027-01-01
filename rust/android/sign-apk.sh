@@ -38,6 +38,7 @@ fi
 "$tools/zipalign" -c -P 16 4 "$signed"
 "$tools/aapt2" dump badging "$signed"
 
-apk="$output/harmou-0.1-arm64-rust-preview-r4.apk"
+code=$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$root/rust/android/AndroidManifest.xml")
+apk="$output/harmou-0.1-arm64-r$code.apk"
 mv -- "$signed" "$apk"
 printf 'Signed APK: %s\n' "$apk"

@@ -1,4 +1,11 @@
-//! Host-side policy for Harmou's Rust migration.
+//! Harmou's app without Android: the device policy, the texts and the screens.
 
+pub mod atlas;
 pub mod device;
+pub mod firmware;
+pub mod gfx;
+pub mod image;
 pub mod locale;
+pub mod logs;
+pub mod text;
+pub mod ui;

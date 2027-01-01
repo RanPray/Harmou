@@ -1,387 +1,461 @@
+//! Harmou's Android app: the window, and what the pages ask for.
 #![cfg(target_os = "android")]
 
-use harmou::device::{DeviceInfo, MIN_INSTALL_BYTES};
+mod android;
+
+use android::Download;
+use harmou::device::{self, Device, Gpu};
 use harmou::locale::Locale;
-use jni::errors::Result;
-use jni::objects::{JObject, JString, JValue};
-use jni::JNIEnv;
-use ndk_sys::ANativeActivity;
-use std::ffi::{c_void, CStr};
-use std::mem::MaybeUninit;
+use harmou::text::text;
+use harmou::ui::{Boot, Event, Firmware, Ui, REPOSITORY};
+use harmou::{atlas::Atlas, firmware, gfx, logs};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, StartCause, TouchPhase, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, NamedKey};
+use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
+use winit::window::{Window, WindowId};
 
-const INK: i32 = 0xff241b1bu32 as i32;
-const MUTED: i32 = 0xff665555u32 as i32;
-const RED: i32 = 0xffa51d34u32 as i32;
-const PAPER: i32 = 0xfffaf3eeu32 as i32;
-const CREAM: i32 = 0xfffff7f0u32 as i32;
-const BLUSH: i32 = 0xffffd8d5u32 as i32;
-const HAIRLINE: i32 = 0xffead9d5u32 as i32;
+/// What the threads tell the window.
+enum News { Picked, Progress(f32), Installed(Result<(), &'static str>), SelfTest(bool), Line(String), Ran(bool) }
 
-#[no_mangle]
-/// # Safety
-/// Android calls this thread entry point with a live NativeActivity and JNI environment.
-pub unsafe extern "C" fn ANativeActivity_onCreate(
-    activity: *mut ANativeActivity,
-    _state: *mut c_void,
-    _state_size: usize,
-) {
-    let Some(activity) = activity.as_mut() else { return };
-    let Some(callbacks) = activity.callbacks.as_mut() else { return };
-    callbacks.onResume = Some(refresh);
-    show(activity, true);
+struct Screen { window: Arc<Window>, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration }
+
+struct App {
+    activity: AndroidApp,
+    news: EventLoopProxy<News>,
+    data: PathBuf,
+    ui: Ui,
+    atlas: Atlas,
+    instance: Option<wgpu::Instance>,
+    adapter: Option<wgpu::Adapter>,
+    renderer: Option<gfx::Renderer>,
+    screen: Option<Screen>,
+    device: Option<Device>,
+    last: Instant,
+    /// The system's bars are known; until then a few frames ask again.
+    bars: u32,
+    download: Option<i64>,
+    poll: Instant,
+    stop: Arc<AtomicBool>,
 }
 
-unsafe extern "C" fn refresh(activity: *mut ANativeActivity) {
-    let Some(activity) = activity.as_ref() else { return };
-    show(activity, false);
-}
+impl App {
+    fn harmony(&self) -> PathBuf { self.data.join("harmony") }
+    fn imported(&self) -> Option<String> { fs::read_to_string(self.data.join("import")).ok() }
 
-unsafe fn show(activity: &ANativeActivity, first_launch: bool) {
-    let Ok(mut env) = JNIEnv::from_raw(activity.env) else { return };
-    let host = JObject::from_raw(activity.clazz);
-    let result = env.with_local_frame(160, |env| {
-        if first_launch {
-            use_android_views(env, &host)?;
+    /// The package that was downloaded or picked.
+    fn package(&self) -> io::Result<File> {
+        match self.imported() {
+            Some(uri) => android::open_uri(&uri).ok_or_else(|| io::ErrorKind::NotFound.into()),
+            None => File::open(android::firmware_path().ok_or(io::ErrorKind::NotFound)?),
         }
-        if first_launch { Ok(()) } else { draw(env, &host) }
-    });
-    if let Err(error) = result {
-        describe_and_clear(&mut env);
-        let result = env.with_local_frame(8, |env| startup_failure(env, &host, &error.to_string()));
-        if result.is_err() {
-            describe_and_clear(&mut env);
+    }
+
+    /// What the package is, without reading it whole: its images are checked when they are unpacked.
+    fn judge(&self) -> Firmware {
+        match self.package().and_then(|f| firmware::look(&f)) {
+            Ok(p) if p.fits() => Firmware::Ready,
+            Ok(p) => { log::warn!("another package: {:?} {}", p.models, p.version); Firmware::Failed("e_model") }
+            Err(e) => { log::warn!("package: {e}"); Firmware::Failed(firmware::reason(&e)) }
         }
     }
-}
 
-fn use_android_views(env: &mut JNIEnv<'_>, host: &JObject<'_>) -> Result<()> {
-    let window = env.call_method(host, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
-    // NativeActivity claims the surface and input queue before loading Rust.
-    // Release both before ViewRoot attaches so Android draws and dispatches to our views.
-    let none = JObject::null();
-    env.call_method(&window, "takeSurface", "(Landroid/view/SurfaceHolder$Callback2;)V", &[(&none).into()])?;
-    env.call_method(&window, "takeInputQueue", "(Landroid/view/InputQueue$Callback;)V", &[(&none).into()])?;
-    let format = env.get_static_field("android/graphics/PixelFormat", "RGBA_8888", "I")?.i()?;
-    env.call_method(window, "setFormat", "(I)V", &[format.into()])?;
-    Ok(())
-}
-
-fn describe_and_clear(env: &mut JNIEnv<'_>) {
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_describe();
-        let _ = env.exception_clear();
-    }
-}
-
-fn startup_failure(env: &mut JNIEnv<'_>, host: &JObject<'_>, detail: &str) -> Result<()> {
-    let tag = JObject::from(env.new_string("Harmou")?);
-    let report = JObject::from(env.new_string(format!("Device check screen failed: {detail}"))?);
-    env.call_static_method("android/util/Log", "e", "(Ljava/lang/String;Ljava/lang/String;)I", &[(&tag).into(), (&report).into()])?;
-    let view = env.new_object("android/widget/TextView", "(Landroid/content/Context;)V", &[host.into()])?;
-    let message = JObject::from(env.new_string(format!("Harmou\n{detail}"))?);
-    env.call_method(&view, "setText", "(Ljava/lang/CharSequence;)V", &[(&message).into()])?;
-    env.call_method(&view, "setGravity", "(I)V", &[17.into()])?;
-    env.call_method(host, "setContentView", "(Landroid/view/View;)V", &[(&view).into()])?;
-    Ok(())
-}
-
-fn draw(env: &mut JNIEnv<'_>, host: &JObject<'_>) -> Result<()> {
-    let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()? as u32;
-    let model = static_text(env, "SOC_MODEL")?;
-    let manufacturer = static_text(env, "SOC_MANUFACTURER")?;
-    let kernel = kernel_release();
-    let storage = storage_bytes(env, host)?;
-    let abi_list = env.get_static_field("android/os/Build", "SUPPORTED_64_BIT_ABIS", "[Ljava/lang/String;")?.l()?;
-    let abi_array = jni::objects::JObjectArray::from(abi_list);
-    let mut arm64 = false;
-    for i in 0..env.get_array_length(&abi_array)? {
-        let abi = JString::from(env.get_object_array_element(&abi_array, i)?);
-        let text: String = env.get_string(&abi)?.into();
-        arm64 |= text == "arm64-v8a";
-    }
-    let compatible = DeviceInfo {
-        android_api: sdk,
-        kernel_release: &kernel,
-        supports_arm64: arm64,
-        soc_manufacturer: &manufacturer,
-        soc_model: &model,
-        has_kgsl: std::path::Path::new("/dev/kgsl-3d0").exists(),
-        available_install_bytes: storage,
-    }
-    .compatibility();
-
-    let resources = env.call_method(host, "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
-    let configuration = env.call_method(&resources, "getConfiguration", "()Landroid/content/res/Configuration;", &[])?.l()?;
-    let locale_list = env.call_method(configuration, "getLocales", "()Landroid/os/LocaleList;", &[])?.l()?;
-    let tags = java_text(env, &locale_list, "toLanguageTags")?;
-    let locale = Locale::from_android_tags(tags.split(','));
-    let density = env.call_method(resources, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", &[])?.l()?;
-    let dp = env.get_field(&density, "density", "F")?.f()?;
-
-    let width = env.get_field(&density, "widthPixels", "I")?.i()?;
-    let scroll = env.new_object(
-        "android/widget/ScrollView", "(Landroid/content/Context;)V", &[host.into()],
-    )?;
-    env.call_method(&scroll, "setFillViewport", "(Z)V", &[true.into()])?;
-    env.call_method(&scroll, "setVerticalScrollBarEnabled", "(Z)V", &[false.into()])?;
-    env.call_method(&scroll, "setBackgroundColor", "(I)V", &[PAPER.into()])?;
-    let surface = Screen { host, dp };
-    let content = surface.column(env)?;
-    surface.inset(env, &content, 24, 22, 24, 30)?;
-    let params = env.new_object(
-        "android/widget/FrameLayout$LayoutParams",
-        "(III)V",
-        &[width.min(surface.px(520)).into(), (-2).into(), 1.into()],
-    )?;
-    env.call_method(
-        &scroll, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
-        &[(&content).into(), (&params).into()],
-    )?;
-
-    surface.text(env, &content, "Harmou", 23.0, RED, true, 25)?;
-    let hero = surface.column(env)?;
-    surface.inset(env, &hero, 23, 24, 23, 22)?;
-    surface.fill(env, &hero, RED, 32)?;
-    surface.add_section(env, &content, &hero, 24)?;
-
-    let memory = physical_ram(env, host)?;
-    // Android reports usable RAM; advertised 6 GB phones have memory reserved by hardware.
-    let memory_ok = memory.is_some_and(|bytes| bytes > 4 * (1 << 30));
-    let state = if !compatible.can_try_start() || !memory_ok || storage.is_none() {
-        "attention"
-    } else if compatible.can_install() {
-        "checks_passed"
-    } else {
-        "storage_low"
-    };
-    surface.text(env, &hero, label(locale, "check"), 14.0, BLUSH, true, 8)?;
-    surface.text(env, &hero, label(locale, state), 33.0, CREAM, true, 20)?;
-
-    let free = storage.map(|bytes| format!("{:.1} GB", bytes as f64 / 1e9)).unwrap_or_else(|| "—".into());
-    surface.text(env, &hero, &free, 46.0, CREAM, true, 1)?;
-    surface.text(env, &hero, label(locale, "available"), 14.0, BLUSH, false, 10)?;
-    let meter = surface.storage_meter(env, &hero)?;
-    let amount = storage.unwrap_or(0).min(MIN_INSTALL_BYTES);
-    let progress = ((amount * 100) / MIN_INSTALL_BYTES) as i32;
-    if let Some(bytes) = storage.filter(|&bytes| bytes < MIN_INSTALL_BYTES) {
-        let needed = ((MIN_INSTALL_BYTES - bytes) as f64 / 1e8).ceil() / 10.0;
-        let caption = label(locale, "need_more").replace("%1$s", &format!("{needed:.1} GB"));
-        surface.text(env, &hero, &caption, 14.0, CREAM, true, 0)?;
-    } else {
-        surface.text(env, &hero, label(locale, "storage_min"), 14.0, BLUSH, false, 0)?;
+    /// What is on the phone when the app opens.
+    fn find(&mut self) {
+        self.download = fs::read_to_string(self.data.join("download")).ok().and_then(|s| s.trim().parse().ok());
+        self.ui.firmware = if firmware::installed(&self.harmony()) { Firmware::Installed } else if self.imported().is_some() { self.judge() } else { Firmware::None };
+        if self.ui.firmware == Firmware::None { self.look_at_download(); }
     }
 
-    let details = surface.column(env)?;
-    surface.add_section(env, &content, &details, 18)?;
-    surface.text(env, &details, label(locale, "device_details"), 22.0, INK, true, 14)?;
-    let ram = memory.map(|bytes| format!("{:.1} GB", bytes as f64 / 1e9)).unwrap_or_else(|| "—".into());
-    let chip = [manufacturer.trim(), model.trim()]
-        .into_iter()
-        .filter(|part| !part.is_empty() && !part.eq_ignore_ascii_case("unknown"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let chip = if chip.is_empty() { "—".to_owned() } else { chip };
-    let release = static_text_class(env, "android/os/Build$VERSION", "RELEASE")?;
-    let kernel = kernel.split('-').next().unwrap_or("—");
-    let chip_text = if arm64 { format!("{chip} · ARM64") } else { chip };
-    for (name, value) in [
-        (label(locale, "processor"), chip_text),
-        ("Android", release),
-        ("Kernel", format!("Linux {kernel}")),
-        ("RAM", ram),
-    ] {
-        surface.detail(env, &details, name, &value)?;
-    }
-    if !compatible.can_try_start() {
-        surface.text(env, &content, label(locale, "unsupported"), 15.0, RED, true, 14)?;
-    }
-    if !memory_ok && memory.is_some() {
-        surface.text(env, &content, label(locale, "ram_min"), 15.0, RED, true, 14)?;
-    }
-    surface.text(env, &content, label(locale, "preview"), 14.0, MUTED, false, 0)?;
-    env.call_method(host, "setContentView", "(Landroid/view/View;)V", &[(&scroll).into()])?;
-
-    let motion = env.call_static_method(
-        "android/animation/ValueAnimator", "areAnimatorsEnabled", "()Z", &[],
-    )?.z()?;
-    // Motion is an enhancement. Keep the attached screen if an OEM overrides an animation API.
-    let enhancement = (|| -> Result<()> {
-        env.call_method(&meter, "setProgress", "(IZ)V", &[progress.into(), motion.into()])?;
-        if motion {
-            surface.enter(env, &hero, 12.0, 250, 0)?;
-            surface.enter(env, &details, 18.0, 300, 28)?;
-        }
-        Ok(())
-    })();
-    if enhancement.is_err() {
-        describe_and_clear(env);
-    }
-    Ok(())
-}
-
-struct Screen<'host, 'object> {
-    host: &'host JObject<'object>,
-    dp: f32,
-}
-
-impl Screen<'_, '_> {
-    fn px(&self, dp: i32) -> i32 { (dp as f32 * self.dp).round() as i32 }
-
-    fn column<'local>(&self, env: &mut JNIEnv<'local>) -> Result<JObject<'local>> {
-        let panel = env.new_object("android/widget/LinearLayout", "(Landroid/content/Context;)V", &[self.host.into()])?;
-        env.call_method(&panel, "setOrientation", "(I)V", &[1.into()])?;
-        Ok(panel)
-    }
-
-    fn inset(&self, env: &mut JNIEnv<'_>, view: &JObject<'_>, start: i32, top: i32, end: i32, bottom: i32) -> Result<()> {
-        env.call_method(view, "setPaddingRelative", "(IIII)V", &[
-            self.px(start).into(), self.px(top).into(), self.px(end).into(), self.px(bottom).into(),
-        ])?;
-        Ok(())
-    }
-
-    fn fill(&self, env: &mut JNIEnv<'_>, view: &JObject<'_>, color: i32, radius: i32) -> Result<()> {
-        let fill = env.new_object("android/graphics/drawable/GradientDrawable", "()V", &[])?;
-        env.call_method(&fill, "setColor", "(I)V", &[color.into()])?;
-        env.call_method(&fill, "setCornerRadius", "(F)V", &[(self.px(radius) as f32).into()])?;
-        env.call_method(view, "setBackground", "(Landroid/graphics/drawable/Drawable;)V", &[(&fill).into()])?;
-        Ok(())
-    }
-
-    fn add_section(&self, env: &mut JNIEnv<'_>, parent: &JObject<'_>, view: &JObject<'_>, bottom: i32) -> Result<()> {
-        let params = env.new_object("android/widget/LinearLayout$LayoutParams", "(II)V", &[(-1).into(), (-2).into()])?;
-        env.call_method(&params, "setMargins", "(IIII)V", &[0.into(), 0.into(), 0.into(), self.px(bottom).into()])?;
-        env.call_method(parent, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &[view.into(), (&params).into()])?;
-        Ok(())
-    }
-
-    fn text(&self, env: &mut JNIEnv<'_>, parent: &JObject<'_>, value: &str, size: f32, color: i32, medium: bool, bottom: i32) -> Result<()> {
-        let view = env.new_object("android/widget/TextView", "(Landroid/content/Context;)V", &[self.host.into()])?;
-        let value = JObject::from(env.new_string(value)?);
-        env.call_method(&view, "setText", "(Ljava/lang/CharSequence;)V", &[(&value).into()])?;
-        env.call_method(&view, "setTextSize", "(F)V", &[size.into()])?;
-        env.call_method(&view, "setTextColor", "(I)V", &[color.into()])?;
-        env.call_method(&view, "setIncludeFontPadding", "(Z)V", &[false.into()])?;
-        if medium {
-            let family = JObject::from(env.new_string("sans-serif-medium")?);
-            let face = env.call_static_method("android/graphics/Typeface", "create", "(Ljava/lang/String;I)Landroid/graphics/Typeface;", &[(&family).into(), 0.into()])?.l()?;
-            env.call_method(&view, "setTypeface", "(Landroid/graphics/Typeface;)V", &[(&face).into()])?;
-        }
-        self.inset(env, &view, 0, 0, 0, bottom)?;
-        env.call_method(parent, "addView", "(Landroid/view/View;)V", &[(&view).into()])?;
-        Ok(())
-    }
-
-    fn storage_meter<'local>(&self, env: &mut JNIEnv<'local>, parent: &JObject<'_>) -> Result<JObject<'local>> {
-        let style = env.get_static_field("android/R$attr", "progressBarStyleHorizontal", "I")?.i()?;
-        let none = JObject::null();
-        let bar = env.new_object(
-            "android/widget/ProgressBar", "(Landroid/content/Context;Landroid/util/AttributeSet;I)V",
-            &[self.host.into(), (&none).into(), style.into()],
-        )?;
-        env.call_method(&bar, "setMax", "(I)V", &[100.into()])?;
-        for (method, color) in [("setProgressTintList", CREAM), ("setProgressBackgroundTintList", 0xffd67784u32 as i32)] {
-            let tint = env.call_static_method(
-                "android/content/res/ColorStateList", "valueOf", "(I)Landroid/content/res/ColorStateList;", &[color.into()],
-            )?.l()?;
-            env.call_method(&bar, method, "(Landroid/content/res/ColorStateList;)V", &[(&tint).into()])?;
-        }
-        self.add_section(env, parent, &bar, 10)?;
-        Ok(bar)
-    }
-
-    fn detail(&self, env: &mut JNIEnv<'_>, parent: &JObject<'_>, name: &str, value: &str) -> Result<()> {
-        let rule = env.new_object("android/view/View", "(Landroid/content/Context;)V", &[self.host.into()])?;
-        env.call_method(&rule, "setBackgroundColor", "(I)V", &[HAIRLINE.into()])?;
-        env.call_method(parent, "addView", "(Landroid/view/View;II)V", &[(&rule).into(), (-1).into(), self.px(1).max(1).into()])?;
-        let row = self.column(env)?;
-        self.inset(env, &row, 0, 10, 0, 10)?;
-        self.text(env, &row, name, 13.0, MUTED, false, 4)?;
-        self.text(env, &row, value, 17.0, INK, true, 0)?;
-        env.call_method(parent, "addView", "(Landroid/view/View;)V", &[(&row).into()])?;
-        Ok(())
-    }
-
-    fn enter(&self, env: &mut JNIEnv<'_>, view: &JObject<'_>, offset: f32, duration: i64, delay: i64) -> Result<()> {
-        env.call_method(view, "setTranslationY", "(F)V", &[(offset * self.dp).into()])?;
-        let effect = env.call_method(view, "animate", "()Landroid/view/ViewPropertyAnimator;", &[])?.l()?;
-        let result = "Landroid/view/ViewPropertyAnimator;";
-        env.call_method(&effect, "translationY", &format!("(F){result}"), &[0.0f32.into()])?;
-        env.call_method(&effect, "setDuration", &format!("(J){result}"), &[duration.into()])?;
-        env.call_method(&effect, "setStartDelay", &format!("(J){result}"), &[delay.into()])?;
-        let curve = env.new_object("android/view/animation/DecelerateInterpolator", "(F)V", &[1.75f32.into()])?;
-        env.call_method(&effect, "setInterpolator", &format!("(Landroid/animation/TimeInterpolator;){result}"), &[(&curve).into()])?;
-        env.call_method(&effect, "start", "()V", &[])?;
-        Ok(())
-    }
-}
-
-fn static_text(env: &mut JNIEnv<'_>, field: &str) -> Result<String> {
-    static_text_class(env, "android/os/Build", field)
-}
-
-fn static_text_class(env: &mut JNIEnv<'_>, class: &str, field: &str) -> Result<String> {
-    let text = JString::from(env.get_static_field(class, field, "Ljava/lang/String;")?.l()?);
-    let decoded: String = env.get_string(&text)?.into();
-    Ok(decoded)
-}
-
-fn java_text(env: &mut JNIEnv<'_>, value: &JObject<'_>, method: &str) -> Result<String> {
-    let text = JString::from(env.call_method(value, method, "()Ljava/lang/String;", &[])?.l()?);
-    let decoded: String = env.get_string(&text)?.into();
-    Ok(decoded)
-}
-
-fn physical_ram(env: &mut JNIEnv<'_>, host: &JObject<'_>) -> Result<Option<u64>> {
-    let service = JObject::from(env.new_string("activity")?);
-    let manager = env.call_method(host, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&service).into()])?.l()?;
-    if manager.is_null() { return Ok(None) }
-    let memory = env.new_object("android/app/ActivityManager$MemoryInfo", "()V", &[])?;
-    env.call_method(&manager, "getMemoryInfo", "(Landroid/app/ActivityManager$MemoryInfo;)V", &[(&memory).into()])?;
-    Ok(u64::try_from(env.get_field(memory, "totalMem", "J")?.j()?).ok())
-}
-
-fn storage_bytes(env: &mut JNIEnv<'_>, host: &JObject<'_>) -> Result<Option<u64>> {
-    let files = env.call_method(host, "getFilesDir", "()Ljava/io/File;", &[])?.l()?;
-    let path_text = java_text(env, &files, "getAbsolutePath")?;
-    let path = JObject::from(env.new_string(path_text)?);
-    let fs = env.new_object("android/os/StatFs", "(Ljava/lang/String;)V", &[JValue::Object(&path)])?;
-    Ok(u64::try_from(env.call_method(fs, "getAvailableBytes", "()J", &[])?.j()?).ok())
-}
-
-fn kernel_release() -> String {
-    let mut name = MaybeUninit::<libc::utsname>::uninit();
-    unsafe {
-        if libc::uname(name.as_mut_ptr()) != 0 {
-            return String::new();
-        }
-        CStr::from_ptr(name.assume_init_ref().release.as_ptr())
-            .to_string_lossy()
-            .into_owned()
-    }
-}
-
-fn label(locale: Locale, key: &str) -> &'static str {
-    if key == "preview" {
-        return match locale {
-            Locale::English => "Device check preview. HarmonyOS startup is not available in this build.",
-            Locale::Indonesian => "Pratinjau cek perangkat. Build ini belum bisa menjalankan HarmonyOS.",
-            Locale::Arabic => "معاينة فحص الهاتف. تشغيل HarmonyOS غير متاح في هذا الإصدار.",
-            Locale::Japanese => "端末チェックのプレビューです。このビルドでは HarmonyOS を起動できません。",
-            Locale::Vietnamese => "Bản xem trước kiểm tra thiết bị. Bản này chưa khởi động được HarmonyOS.",
-            Locale::ChineseSimplified => "设备检查预览。此版本暂不能启动 HarmonyOS。",
-            Locale::ChineseTraditional => "裝置檢查預覽。此版本暫時無法啟動 HarmonyOS。",
+    fn look_at_download(&mut self) {
+        let Some(id) = self.download else { return };
+        let total = firmware::SIZE;
+        self.ui.firmware = match android::download_state(id) {
+            Download::Running(done) => Firmware::Downloading { done, total, waiting: false },
+            Download::Waiting(done) => Firmware::Downloading { done, total, waiting: true },
+            Download::Done => self.judge(),
+            Download::Gone => { self.forget_download(); Firmware::None }
+            Download::Failed(why) => {
+                log::warn!("download failed: {why}");
+                android::cancel_download(id);
+                self.forget_download();
+                Firmware::Failed(if why == 1006 { "e_room" } else { "e_net" })
+            }
         };
     }
-    let strings = match locale {
-        Locale::English => include_str!("../../../app/src/main/res/values/harmou.xml"),
-        Locale::Indonesian => include_str!("../../../app/src/main/res/values-id/harmou.xml"),
-        Locale::Arabic => include_str!("../../../app/src/main/res/values-ar/harmou.xml"),
-        Locale::Japanese => include_str!("../../../app/src/main/res/values-ja/harmou.xml"),
-        Locale::Vietnamese => include_str!("../../../app/src/main/res/values-vi/harmou.xml"),
-        Locale::ChineseSimplified => include_str!("../../../app/src/main/res/values-zh-rCN/harmou.xml"),
-        Locale::ChineseTraditional => include_str!("../../../app/src/main/res/values-zh-rTW/harmou.xml"),
+
+    fn forget_download(&mut self) { self.download = None; let _ = fs::remove_file(self.data.join("download")); }
+
+    fn drop_package(&mut self) {
+        if let Some(id) = self.download { android::cancel_download(id); }
+        self.forget_download();
+        if let Some(p) = android::firmware_path() { let _ = fs::remove_file(p); }
+        let _ = fs::remove_file(self.data.join("import"));
+    }
+
+    fn free(&self) -> Option<u64> {
+        let path = std::ffi::CString::new(self.data.as_os_str().as_encoded_bytes()).ok()?;
+        let mut s = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        if unsafe { libc::statvfs(path.as_ptr(), s.as_mut_ptr()) } != 0 { return None; }
+        let s = unsafe { s.assume_init() };
+        Some(s.f_bavail as u64 * s.f_frsize as u64)
+    }
+
+    fn check(&mut self) {
+        let Some(p) = android::phone() else { return };
+        let name = self.adapter.as_ref().map(|a| a.get_info().name).unwrap_or_default();
+        let there = |p: &str| Path::new(p).exists();
+        let gpu = if there("/dev/kgsl-3d0") || name.contains("Adreno") || cfg!(feature = "emulator") { Gpu::Adreno } else if there("/dev/mali0") || name.contains("Mali") || name.contains("Immortalis") { Gpu::Mali } else { Gpu::Other };
+        let device = Device {
+            chip: p.chip,
+            arm64: p.arm64 || cfg!(feature = "emulator"),
+            gpu,
+            gpu_name: name,
+            memory: p.memory,
+            free: self.free(),
+            android_api: p.sdk,
+            android: p.android,
+            kernel: fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_else(|_| kernel()).trim().into(),
+            harker: self.device.as_ref().and_then(|d| d.harker),
+            installed: self.ui.firmware == Firmware::Installed,
+        };
+        self.ui.free = device.free;
+        self.ui.checks = device::checks(&device);
+        self.device = Some(device);
+    }
+
+    /// Whether Harker works on this phone, asked of Harker itself.
+    fn self_test(&self) {
+        let (news, folder) = (self.news.clone(), self.data.clone());
+        std::thread::spawn(move || {
+            let Some(mut c) = harker() else { return };
+            let ok = match c.arg("--self-test").arg(&folder).output() {
+                Ok(o) => { log::info!("self-test: {} {}", o.status, String::from_utf8_lossy(&o.stderr).trim()); o.status.success() }
+                Err(e) => { log::warn!("harker: {e}"); false }
+            };
+            let _ = news.send_event(News::SelfTest(ok));
+        });
+    }
+
+    fn install(&mut self) {
+        if !cfg!(feature = "emulator") && self.free().is_some_and(|f| f < firmware::ROOM) { self.ui.firmware = Firmware::Failed("e_room"); return; }
+        let package = match self.package() { Ok(f) => f, Err(e) => { log::warn!("package: {e}"); self.ui.firmware = Firmware::Failed("e_io"); return; } };
+        self.ui.firmware = Firmware::Installing(0.0);
+        self.activity.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
+        self.stop = Arc::new(AtomicBool::new(false));
+        let (news, stop, dir) = (self.news.clone(), self.stop.clone(), self.harmony());
+        std::thread::spawn(move || {
+            let mut told = Instant::now();
+            let started = Instant::now();
+            let r = firmware::look(&package).and_then(|p| firmware::install(&package, &p, &dir, &mut |f| {
+                if told.elapsed() > Duration::from_millis(100) { told = Instant::now(); let _ = news.send_event(News::Progress(f)); }
+                !stop.load(Relaxed)
+            }));
+            match &r { Ok(()) => log::info!("prepared in {:?}", started.elapsed()), Err(e) => { log::warn!("prepare: {e}"); let _ = firmware::remove(&dir); } }
+            let _ = news.send_event(News::Installed(r.map_err(|e| if stop.load(Relaxed) { "" } else { firmware::reason(&e) })));
+        });
+    }
+
+    /// Runs HarmonyOS' own shell in Harker and shows what it says.
+    fn test_harker(&mut self) {
+        self.ui.boot = Some(Boot { title: "harker_running", stage: "b_system", level: 0.1, line: String::new(), end: None });
+        self.stop = Arc::new(AtomicBool::new(false));
+        let (news, stop, root, log) = (self.news.clone(), self.stop.clone(), self.harmony().join("root"), self.data.join("harker.log"));
+        std::thread::spawn(move || {
+            let r = run(&news, &stop, &root, &log);
+            if let Err(e) = &r { log::warn!("harker: {e}"); }
+            let _ = news.send_event(News::Ran(r.unwrap_or(false)));
+        });
+    }
+
+    fn share_logs(&self) {
+        let mut about = format!("Harmou {}\n", self.ui.version);
+        if let Some(p) = android::phone() { about += &format!("{}, Android {} (SDK {})\n", p.model, p.android, p.sdk); }
+        for c in &self.ui.checks { about += &format!("{}: {} ({:?}, {})\n", c.title, c.value, c.level, c.note); }
+        about += &format!("firmware: {:?}\nfree: {:?}\n", self.ui.firmware, self.free());
+        let (data, title) = (self.data.clone(), text(self.ui.locale(), "share_logs"));
+        std::thread::spawn(move || {
+            let mut files = vec![("device.txt", about.into_bytes())];
+            for name in ["harmou.log", "harmou.prev.log", "harker.log"] { if let Ok(b) = fs::read(data.join(name)) { files.push((name, logs::tail(b))); } }
+            if let Ok(o) = Command::new("/system/bin/logcat").args(["-d", "-v", "threadtime"]).output() { files.push(("logcat.txt", logs::tail(o.stdout))); }
+            let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            android::share(&format!("harmou-logs-{time}.zip"), &logs::zip(&files), title);
+        });
+    }
+
+    fn handle(&mut self, e: Event) {
+        log::info!("{e:?}");
+        match e {
+            Event::Recheck => { self.check(); self.self_test(); }
+            Event::StorageSettings => android::storage_settings(),
+            Event::Source => android::open(REPOSITORY),
+            Event::Import => android::pick_firmware(),
+            Event::Download => {
+                if !cfg!(feature = "emulator") && self.free().is_some_and(|f| f < device::MIN_INSTALL_BYTES) { self.ui.firmware = Firmware::Failed("e_room"); return; }
+                self.drop_package();
+                let Some(id) = android::download(firmware::URL) else { self.ui.firmware = Firmware::Failed("e_net"); return };
+                self.download = Some(id);
+                let _ = fs::write(self.data.join("download"), id.to_string());
+                self.look_at_download();
+            }
+            Event::Cancel => if let Firmware::Installing(_) = self.ui.firmware { self.stop.store(true, Relaxed); } else { self.drop_package(); self.ui.firmware = Firmware::None; },
+            Event::Prepare => self.install(),
+            Event::Remove => {
+                // Work on it ends first; its thread then clears the folder itself.
+                self.stop.store(true, Relaxed);
+                self.drop_package();
+                let (dir, gone) = (self.harmony(), self.data.join("harmony.gone"));
+                let _ = fs::remove_file(dir.join("installed"));
+                if !matches!(self.ui.firmware, Firmware::Installing(_)) && fs::rename(&dir, &gone).is_ok() { std::thread::spawn(move || firmware::remove(&gone)); }
+                self.ui.firmware = Firmware::None;
+                self.check();
+            }
+            Event::Language(l) => { let _ = match l { Some(l) => fs::write(self.data.join("language"), l.tag()), None => fs::remove_file(self.data.join("language")) }; }
+            Event::SetupDone => { let _ = File::create(self.data.join("setup_done")); }
+            Event::TestHarker => self.test_harker(),
+            Event::StopBoot => self.stop.store(true, Relaxed),
+            Event::ShareLogs => self.share_logs(),
+        }
+    }
+
+    fn scale(&self) -> f32 { self.screen.as_ref().map_or(1.0, |s| s.window.scale_factor() as f32) }
+    fn redraw(&self) { if let Some(s) = &self.screen { s.window.request_redraw(); } }
+
+    fn resize(&mut self, w: u32, h: u32) {
+        let (Some(s), Some(r)) = (&mut self.screen, &self.renderer) else { return };
+        (s.config.width, s.config.height) = (w.max(1), h.max(1));
+        s.surface.configure(&r.device, &s.config);
+        let k = s.window.scale_factor() as f32;
+        (self.ui.w, self.ui.h) = (w as f32 / k, h as f32 / k);
+        self.bars = 0;
+    }
+
+    fn draw(&mut self) {
+        let scale = self.scale();
+        let (Some(s), Some(r)) = (&self.screen, &mut self.renderer) else { return };
+        let frame = match s.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            _ => { s.surface.configure(&r.device, &s.config); return; }
+        };
+        let (quads, clear) = self.ui.build(&mut self.atlas, scale);
+        r.render(&frame.texture.create_view(&Default::default()), s.config.format, (s.config.width, s.config.height), clear, &quads, &mut self.atlas);
+        s.window.pre_present_notify();
+        r.queue.present(frame);
+    }
+
+    fn open_window(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+        let window = Arc::new(el.create_window(Window::default_attributes().with_title("Harmou")).map_err(|e| e.to_string())?);
+        let instance = self.instance.get_or_insert_with(|| gfx::instance(Some(Box::new(el.owned_display_handle()))));
+        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+        if self.renderer.is_none() {
+            let (adapter, device, queue) = pollster::block_on(gfx::device(instance, Some(&surface)))?;
+            log::info!("graphics: {:?}", adapter.get_info());
+            self.adapter = Some(adapter);
+            self.renderer = Some(gfx::Renderer::new(device, queue));
+        }
+        let adapter = self.adapter.as_ref().unwrap();
+        let size = window.inner_size();
+        let caps = surface.get_capabilities(adapter);
+        let mut config = surface.get_default_config(adapter, size.width.max(1), size.height.max(1)).ok_or("the surface does not fit the graphics")?;
+        config.format = caps.formats.iter().copied().find(|f| !f.has_srgb_suffix()).unwrap_or(caps.formats[0]);
+        config.present_mode = wgpu::PresentMode::Fifo;
+        self.screen = Some(Screen { window, surface, config });
+        self.resize(size.width, size.height);
+        Ok(())
+    }
+}
+
+fn kernel() -> String {
+    let mut n = std::mem::MaybeUninit::<libc::utsname>::uninit();
+    if unsafe { libc::uname(n.as_mut_ptr()) } != 0 { return String::new(); }
+    unsafe { std::ffi::CStr::from_ptr(n.assume_init_ref().release.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+fn harker() -> Option<Command> { Some(Command::new(Path::new(&android::programs()?).join("libharker.so"))) }
+
+/// HarmonyOS' shell, asked for things that only work if its programs really run: another program, a pipe, a file.
+fn run(news: &EventLoopProxy<News>, stop: &AtomicBool, root: &Path, log: &Path) -> io::Result<bool> {
+    const ASK: &str = "echo harmou-start; cat /system/etc/param/ohos.para | head -n 3; uname -m; id -u; echo harmou-end";
+    let mut file = File::create(log)?;
+    let mut child = harker().ok_or(io::ErrorKind::NotFound)?
+        .arg(root).args(["/system/bin/sh", "sh", "-c", ASK])
+        .env_clear().env("PATH", "/system/bin:/vendor/bin").env("HOME", "/data")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(File::options().append(true).open(log)?)
+        .spawn()?;
+    let out = child.stdout.take().unwrap();
+    let (reader, tell) = (news.clone(), file.try_clone()?);
+    let lines = std::thread::spawn(move || {
+        let (mut all, mut tell) = (vec![], tell);
+        for l in io::BufRead::lines(io::BufReader::new(out)).map_while(Result::ok) { let _ = writeln!(tell, "{l}"); let _ = reader.send_event(News::Line(l.clone())); all.push(l); }
+        all
+    });
+    let began = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait()? { break Some(s); }
+        if stop.load(Relaxed) || began.elapsed() > Duration::from_secs(20) { let _ = child.kill(); child.wait()?; break None; }
+        std::thread::sleep(Duration::from_millis(30));
     };
-    let entry = format!("<string name=\"harmou_{key}\">");
-    strings.lines().find_map(|line| line.trim().strip_prefix(&entry)?.strip_suffix("</string>")).unwrap_or("")
+    // A program left behind may hold the pipe; the thread is not waited for then.
+    let said = if status.is_some() { lines.join().unwrap_or_default() } else { vec![] };
+    writeln!(file, "ended: {status:?} after {:?}", began.elapsed())?;
+    Ok(status.is_some_and(|s| s.success()) && said.first().is_some_and(|l| l == "harmou-start") && said.last().is_some_and(|l| l == "harmou-end"))
+}
+
+impl ApplicationHandler<News> for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.screen.is_some() { return; }
+        if let Err(e) = self.open_window(el) { log::error!("no window: {e}"); return; }
+        self.last = Instant::now();
+        self.ui.motion = android::animations();
+        self.ui.phone = Locale::from_android_tags(android::languages().unwrap_or_default().split(','));
+        if self.device.is_none() { self.find(); self.self_test(); }
+        self.check();
+        self.redraw();
+    }
+
+    // Android takes the window away when the app goes to the background.
+    fn suspended(&mut self, _: &ActiveEventLoop) { self.screen = None; }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, news: News) {
+        match news {
+            News::Picked => if let Some(uri) = android::picked() {
+                if !matches!(self.ui.firmware, Firmware::Installing(_)) {
+                    self.drop_package();
+                    let _ = fs::write(self.data.join("import"), uri);
+                    self.ui.firmware = self.judge();
+                    if let Firmware::Failed(_) = self.ui.firmware { let _ = fs::remove_file(self.data.join("import")); }
+                }
+            },
+            News::Progress(f) => if let Firmware::Installing(_) = self.ui.firmware { self.ui.firmware = Firmware::Installing(f); },
+            News::Installed(r) => {
+                self.activity.set_window_flags(WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON);
+                // Removed in the meantime: nothing is left to tell.
+                if let Firmware::Installing(_) = self.ui.firmware {
+                    self.ui.firmware = match r { Ok(()) => Firmware::Installed, Err("") => Firmware::Ready, Err(why) => Firmware::Failed(why) };
+                }
+                self.check();
+            }
+            News::SelfTest(ok) => { if let Some(d) = &mut self.device { d.harker = Some(ok); self.ui.checks = device::checks(d); } }
+            News::Line(l) => if let Some(b) = &mut self.ui.boot { b.level = (b.level + 0.15).min(0.9); b.line = l; },
+            News::Ran(ok) => if let Some(b) = &mut self.ui.boot {
+                (b.stage, b.end) = if ok { ("harker_runs", Some(Ok(()))) } else { ("harker_stops", Some(Err(()))) };
+                if ok { b.level = 1.0; }
+            },
+        }
+        self.redraw();
+    }
+
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+        let s = self.scale();
+        match e {
+            WindowEvent::Resized(z) => { self.resize(z.width, z.height); self.redraw(); }
+            WindowEvent::ScaleFactorChanged { .. } => if let Some(z) = self.screen.as_ref().map(|s| s.window.inner_size()) { self.resize(z.width, z.height); self.redraw(); },
+            WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                let dt = (now - self.last).as_secs_f32().min(0.05);
+                self.last = now;
+                let mut moving = self.ui.update(dt);
+                if self.bars < 120 {
+                    self.bars = match android::bars() { Some((top, bottom)) => { (self.ui.top, self.ui.bottom) = (top as f32 / s, bottom as f32 / s); u32::MAX } None => self.bars + 1 };
+                    moving = true;
+                }
+                self.draw();
+                if moving { self.redraw(); }
+                return;
+            }
+            WindowEvent::Touch(t) => {
+                let phase = match t.phase { TouchPhase::Started => 0, TouchPhase::Moved => 1, TouchPhase::Ended => 2, TouchPhase::Cancelled => 3 };
+                self.ui.touch(t.id, phase, t.location.x as f32 / s, t.location.y as f32 / s);
+            }
+            WindowEvent::KeyboardInput { event, .. } if matches!(event.logical_key, Key::Named(NamedKey::GoBack | NamedKey::BrowserBack)) => {
+                if event.state == ElementState::Pressed && !event.repeat && !self.ui.back() { android::to_back(); }
+            }
+            // Back from the settings or another app: room and language may be others now.
+            WindowEvent::Focused(true) => {
+                self.ui.phone = Locale::from_android_tags(android::languages().unwrap_or_default().split(','));
+                self.check();
+            }
+            _ => return,
+        }
+        for e in self.ui.take_events() { self.handle(e); }
+        self.redraw();
+    }
+
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if !matches!(cause, StartCause::ResumeTimeReached { .. }) { return; }
+        if let Firmware::Downloading { .. } = self.ui.firmware { self.look_at_download(); self.redraw(); }
+        self.poll = Instant::now() + Duration::from_millis(700);
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // Nothing runs while nothing moves. Only a download is asked for now and then, and only while it can be seen.
+        let watch = self.screen.is_some() && matches!(self.ui.firmware, Firmware::Downloading { .. });
+        el.set_control_flow(if watch { ControlFlow::WaitUntil(self.poll) } else { ControlFlow::Wait });
+    }
+}
+
+/// Every line goes to Android's log and to `harmou.log`, which "Share logs" hands on.
+struct Log { file: Mutex<File>, android: android_logger::AndroidLogger }
+
+impl log::Log for Log {
+    fn enabled(&self, m: &log::Metadata) -> bool { m.level() <= if m.target().starts_with("harmou") { log::Level::Info } else { log::Level::Warn } }
+    fn log(&self, r: &log::Record) {
+        if !self.enabled(r.metadata()) { return; }
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        if let Ok(mut f) = self.file.lock() { let _ = writeln!(f, "{t:.3} {} {}: {}", r.level(), r.target(), r.args()); }
+        self.android.log(r);
+    }
+    fn flush(&self) {}
+}
+
+fn start_log(data: &Path) {
+    static LOG: OnceLock<Log> = OnceLock::new();
+    if LOG.get().is_some() { return; }
+    let path = data.join("harmou.log");
+    let _ = fs::rename(&path, data.join("harmou.prev.log"));
+    let Ok(file) = File::create(path) else { return };
+    let log = LOG.get_or_init(|| Log { file: Mutex::new(file), android: android_logger::AndroidLogger::new(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("Harmou")) });
+    if log::set_logger(log).is_ok() { log::set_max_level(log::LevelFilter::Info); }
+    std::panic::set_hook(Box::new(|p| log::error!("{p}")));
+}
+
+#[no_mangle]
+fn android_main(activity: AndroidApp) {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+    let Some(data) = activity.internal_data_path() else { return };
+    start_log(&data);
+    let event_loop = match EventLoop::<News>::with_user_event().with_android_app(activity.clone()).build() {
+        Ok(e) => e,
+        Err(e) => {
+            log::warn!("{e}: a new process");
+            android::init(&activity, || ());
+            android::restart();
+            return;
+        }
+    };
+    let news = event_loop.create_proxy();
+    let wake = news.clone();
+    android::init(&activity, move || { let _ = wake.send_event(News::Picked); });
+    // What a removal was not done with.
+    let gone = data.join("harmony.gone");
+    if gone.exists() { std::thread::spawn(move || firmware::remove(&gone)); }
+    let mut ui = Ui::new(data.join("setup_done").exists());
+    let (name, code) = android::version().unwrap_or_default();
+    ui.version = format!("{name} (r{code})");
+    ui.chosen = fs::read_to_string(data.join("language")).ok().map(|t| Locale::from_android_tags([t.as_str()]));
+    log::info!("Harmou {}", ui.version);
+    let mut app = App {
+        activity, news, data, ui,
+        atlas: Atlas::new(), instance: None, adapter: None, renderer: None, screen: None, device: None,
+        last: Instant::now(), bars: 0, download: None, poll: Instant::now(), stop: Arc::new(AtomicBool::new(false)),
+    };
+    if let Err(e) = event_loop.run_app(&mut app) { log::error!("{e}"); }
 }

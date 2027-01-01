@@ -2,33 +2,110 @@ name: Harmou Rust
 on:
   push:
     branches: [harmou]
+    tags: ["v0.1-preview-r*"]
     paths: ["rust/**", "app/src/main/res/values*/harmou.xml", ".github/workflows/rust.yml"]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   rust:
+    name: Logic, images and UI
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo check --workspace --manifest-path rust/Cargo.toml
-  android:
-    if: github.ref == 'refs/heads/harmou'
-    runs-on: ubuntu-24.04
+      - run: sudo apt-get update -q && sudo apt-get install -qy erofs-utils mesa-vulkan-drivers fonts-noto-core fonts-wqy-zenhei
+      - run: cargo test --workspace --locked --manifest-path rust/Cargo.toml
+      - name: Pictures of every page
+        run: for l in id ar zh-Hans; do mkdir -p "shots/$l"; cargo run --locked --manifest-path rust/Cargo.toml --example shot -- "shots/$l" "$l"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pages
+          path: shots
+          retention-days: 7
+  harker:
+    name: Harker on ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Require the stable signing credentials
-        env:
-          HARMOU_SIGNING_KEY_B64: ${{ secrets.HARMOU_SIGNING_KEY_B64 }}
-          HARMOU_SIGNING_PASSWORD: ${{ secrets.HARMOU_SIGNING_PASSWORD }}
+      - run: sudo apt-get update -q && sudo apt-get install -qy busybox-static musl-tools && rustup target add aarch64-unknown-none-softfloat
+      - run: cd rust/harker/runtime && cargo build --locked --release
+      - run: bash rust/harker/tests/guest.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker
+  # HUAWEI's own package, loaded from its server, prepared and tried. Nothing of it is kept or handed on.
+  firmware:
+    name: HarmonyOS in Harker
+    needs: harker
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[firmware]')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-unknown-none-softfloat && df -h .
+      - run: cd rust/harker/runtime && cargo build --locked --release
+      - run: cargo build --locked --release --manifest-path rust/Cargo.toml --example install
+      - name: Load the package
         run: |
-          : "${HARMOU_SIGNING_KEY_B64:?Missing stable Harmou keystore secret}"
-          : "${HARMOU_SIGNING_PASSWORD:?Missing Harmou signing password secret}"
-      - run: rustup target add aarch64-linux-android
+          url=$(sed -n 's/^pub const URL: &str = "\(.*\)";/\1/p' rust/src/firmware.rs)
+          time curl -fsSL --retry 5 --retry-all-errors -C - -o "$RUNNER_TEMP/firmware.zip" "$url"
+          ls -l "$RUNNER_TEMP/firmware.zip"
+      - run: time rust/target/release/examples/install "$RUNNER_TEMP/firmware.zip" "$RUNNER_TEMP/harmony" && df -h .
+      - run: bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root"
+  emulator:
+    name: The app in Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add x86_64-linux-android && sudo apt-get update -q && sudo apt-get install -qy erofs-utils
+      - run: HARMOU_ABI=x86_64 HARMOU_FEATURES=emulator bash rust/android/build-apk.sh --unsigned
+      - name: Sign with a key for this run only
+        run: |
+          key="$RUNNER_TEMP/emulator.p12"
+          keytool -genkeypair -storetype PKCS12 -keystore "$key" -storepass emulator -alias e -keyalg RSA -keysize 2048 -validity 2 -dname CN=emulator
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" sign --ks "$key" --ks-pass pass:emulator --out "$RUNNER_TEMP/emulator.apk" build/rust-android/aligned.apk
+          python3 rust/android/test-package.py "$RUNNER_TEMP/package.zip"
+      - name: Start Android
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image='system-images;android-35;google_apis;x86_64'
+          (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd -n harmou -k "$image" -d pixel_6 --force
+          nohup "$ANDROID_HOME/emulator/emulator" -avd harmou -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          timeout 600 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+      - run: timeout 900 bash rust/android/test-emulator.sh "$RUNNER_TEMP/emulator.apk" "$RUNNER_TEMP/package.zip" emulator-shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: emulator
+          path: |
+            emulator-shots
+            emulator.log
+          retention-days: 7
+  android:
+    name: Signed APK
+    if: github.ref == 'refs/heads/harmou' || startsWith(github.ref, 'refs/tags/v0.1-preview-r')
+    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-linux-android aarch64-unknown-none-softfloat
       - name: Build the unsigned ARM64 APK
         run: |
           sdk="${RUNNER_TEMP}/harmou-sdk"
@@ -65,6 +142,28 @@ jobs:
           ANDROID_HOME="${RUNNER_TEMP}/harmou-sdk" bash rust/android/sign-apk.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: harmou-0.1-arm64-rust-preview-r4
-          path: build/rust-android/harmou-0.1-arm64-rust-preview-r4.apk
+          name: harmou-apk
+          path: build/rust-android/harmou-0.1-arm64-r*.apk
           if-no-files-found: error
+  release:
+    name: Publish the APK
+    needs: [rust, harker, emulator, android]
+    if: startsWith(github.ref, 'refs/tags/v0.1-preview-r')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: harmou-apk
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=$(ls harmou-0.1-arm64-r*.apk)
+          code=${apk##*-r}; code=${code%.apk}
+          [[ "$GITHUB_REF_NAME" == "v0.1-preview-r$code" ]]
+          { cat rust/android/RELEASE.md; printf '\nSource: %s\nAPK SHA-256: `%s`\n' "$GITHUB_SHA" "$(sha256sum "$apk" | cut -d' ' -f1)"; } > notes.md
+          gh release create "$GITHUB_REF_NAME" "$apk" --verify-tag --title "0.1 Preview r$code" --prerelease --latest=false --notes-file notes.md
