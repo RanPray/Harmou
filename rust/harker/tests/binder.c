@@ -17,6 +17,7 @@ typedef uint32_t u32; typedef uint64_t u64;
 struct wr { u64 ws, wd, wb, rs, rd, rb; };
 struct tr { u64 target, cookie; u32 code, flags, pid, uid; u64 size, osize, data, offs; } __attribute__((packed, aligned(4)));
 struct obj { u32 type, flags; u64 v, cookie; };
+#define _IOC_SIZE(c) ((c) >> 16 & 0x3fff)
 #define WR _IOWR('b', 1, struct wr)
 #define C_TR _IOW('c', 0, struct tr)
 #define C_REPLY _IOW('c', 1, struct tr)
