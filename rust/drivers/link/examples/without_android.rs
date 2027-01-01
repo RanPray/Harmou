@@ -97,7 +97,7 @@ fn serve(c: OwnedFd, all: All, out: String, size: Head) {
             what::SHOW => {
                 count += 1;
                 let layers = &m.layers[..m.head.n as usize];
-                if last.elapsed() > Duration::from_secs(4) {
+                if last.elapsed() > Duration::from_secs(2) {
                     let now = draw(&all, layers, size.w, size.h);
                     if now != before {
                         let ppm = [format!("P6\n{} {}\n255\n", size.w, size.h).as_bytes(), &now].concat();

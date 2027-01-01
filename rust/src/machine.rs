@@ -58,7 +58,8 @@ fn device(root: &Path, n: u32, name: &str, what: &str) -> io::Result<File> {
 /// `dir`: the folder with HarmonyOS' root in it.
 pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
     let root = &dir.join("root");
-    for f in ["dev/input", "sys/dev", "sys/devices/virtual/input", "sys/class/input"] { clear(&root.join(f))?; }
+    // Sockets and parameters of the last start would be taken for living ones.
+    for f in ["dev/unix", "dev/__parameters__", "dev/input", "sys/dev", "sys/devices/virtual/input", "sys/class/input"] { clear(&root.join(f))?; }
     for f in FOLDERS.split(' ') { fs::create_dir_all(root.join(f))?; }
     // init waits five seconds for it otherwise.
     File::create(root.join("dev/console"))?;
@@ -78,6 +79,12 @@ pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
     // Packages for a country and its apps are not in the firmware's file: told that they are there, HarmonyOS shows an error in place of its version.
     let parts = root.join("sys_prod/etc/xml/compose_package_content.xml");
     if let Ok(x) = fs::read_to_string(&parts) { if !root.join("preload/etc/param/meta.para").exists() { put(&parts, &x.replace(">yes<", ">no<"))?; } }
+
+    // The setup guide without the anti-theft lock and the recovery keys: they ask HUAWEI's security chip, which is not here.
+    if root.join("sys_prod/etc").is_dir() {
+        let without = ["activation_lock", "activation_lock_fail", "recover_key", "recovery_key_cloud"].map(|k| format!("{{\"key\":\"{k}\",\"action\":\"delete\"}}")).join(",");
+        put(&root.join("sys_prod/etc/oobe/oobe_page.json"), &format!("[{without}]\n"))?;
+    }
 
     for (name, v) in [("address", "00:00:00:00:00:00"), ("mtu", "65536"), ("carrier", "1"), ("operstate", "unknown"), ("type", "772"), ("ifindex", "1"), ("flags", "0x9")] { put(&root.join("sys/class/net/lo").join(name), &format!("{v}\n"))?; }
     for (name, v) in [("type", "Battery"), ("present", "1"), ("status", "Discharging"), ("health", "Good"), ("capacity", "80"), ("voltage_now", "4000000"), ("current_now", "-300000"), ("temp", "300"), ("technology", "Li-poly"), ("charge_full", "5000000"), ("charge_counter", "4000000")] {

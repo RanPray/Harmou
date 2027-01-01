@@ -16,3 +16,5 @@ CARGO_TARGET_DIR=$t CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER="$t/names/ld"
 r="$t/aarch64-unknown-linux-ohos/release"; v="$out/vendor/lib64"; mkdir -p "$v/passthrough/indirect"
 cp "$r/libdisplay_buffer_vdi_impl.so" "$v/passthrough/indirect/libdisplay_buffer_vdi_impl.z.so"
 [[ ! -e "$r/libdisplay_composer_vdi_impl.so" ]] || cp "$r/libdisplay_composer_vdi_impl.so" "$v/libdisplay_composer_vdi_impl.z.so"
+# These end their programs again and again: one wants OpenCL, the other a pointer's path foretold.
+mkdir -p "$out/system/lib64/multimodalinput/autorun"; : > "$out/system/lib64/libdisplay_aipq_advanced_scale.so"; : > "$out/system/lib64/multimodalinput/autorun/libpointer_predict_insertion.z.so"

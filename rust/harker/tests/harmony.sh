@@ -16,7 +16,7 @@ printf '\n== init\n'; log="$root/../init.strace"
 # In a room of its own for processes, so that nothing of it stays behind.
 room() { sudo timeout -s KILL "$1" unshare --pid --fork --kill-child=KILL --mount-proc setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups env -i ${FAULT:+FAULT="$FAULT"} PATH=/usr/bin:/system/bin:/vendor/bin "${@:2}"; }
 cat > "$root/../run.sh" <<'S'
-cd "$2"; [[ -z "${3:-}" ]] || { "$3" "$2" "$2/../seen" 720 1600 320 > "$2/../screen.log" 2>&1 & mkfifo "$2/../hands"; "$4" "$2/.." 720 1600 <> "$2/../hands" & sleep 2; }
+cd "$2"; [[ -z "${3:-}" ]] || { mkfifo "$2/../hands"; "$4" "$2/.." 720 1600 <> "$2/../hands" & sleep 1; "$3" "$2" "$2/../seen" 720 1600 320 > "$2/../screen.log" 2>&1 & sleep 2; }
 "$1" "$2" /system/bin/init init > /dev/null 2>&1 &
 # Where a program faults, for as often as it does.
 [[ -z "${FAULT:-}" ]] || (for _ in 1; do until p=$(pgrep -f "^harker.*$FAULT" | head -n 1); [[ -n "$p" ]]; do sleep 0.1; done; timeout 65 gdb -q -batch -p "$p" -x "$5" 2>&1 | grep -v '^\[\(New\|Thread\)\|^warning' | tail -n 60; done) > "$2/../fault.log" &

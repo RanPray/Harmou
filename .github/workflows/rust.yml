@@ -82,6 +82,9 @@ jobs:
       # The last pictures of its screen, small, in the log.
       - if: always()
         run: for f in $(ls "$RUNNER_TEMP"/harmony/seen-*.ppm 2>/dev/null | tail -n 3); do cwebp -quiet -resize 360 0 -q 60 "$f" -o s.webp && base64 -w 1000 s.webp | sed "s/^/SHEET $(basename "$f") /"; done
+      # Its whole log, packed, for those who cannot load artifacts.
+      - if: always()
+        run: cd "$RUNNER_TEMP/harmony" && cut -c1-400 hilog.txt | cat - kmsg.log | xz -9 | base64 -w 4000 | sed 's/^/HILOG /'
   emulator:
     name: The app in Android
     runs-on: ubuntu-24.04
