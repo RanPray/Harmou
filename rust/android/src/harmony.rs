@@ -50,6 +50,7 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
     let mut init = harker().ok_or(io::ErrorKind::NotFound)?
         .arg(&root).args(["/system/bin/init", "init"])
         .env_clear().env("PATH", "/system/bin:/vendor/bin")
+        .current_dir(&root)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(log)?).spawn()?;
     let (mut read, mut left, mut shown) = (0, String::new(), false);
     let end = loop {
