@@ -76,7 +76,7 @@ const ENTERED: u32 = 2;
 #[repr(C)]
 struct Proc {
     used: bool, dead: bool, context: u8, pid: u32, user: u32, at: u64, size: u64, todo: Link, idle: Link, idle_threads: i32,
-    most: u32, started: u32, asked: u32, buffers: *mut Buffer, one_way_room: u64, threads: [*mut Thread; 32], next_handle: u32,
+    most: u32, forked: bool, started: u32, asked: u32, buffers: *mut Buffer, one_way_room: u64, threads: [*mut Thread; 32], next_handle: u32,
     /// Senders that copy into it just now.
     visitors: u32, told: *mut Death,
 }
@@ -415,7 +415,7 @@ fn child(context: usize, fd: u64) -> *mut Proc {
     // In the place of its parent's.
     if at != 0 && mmap([at, size, READ, PRIVATE | FIXED, fd, 0]).is_none_or(|r| r < 0) { return core::ptr::null_mut(); }
     let p = here().procs[context];
-    unsafe { (*p).most = most as u32; }
+    unsafe { ((*p).most, (*p).forked) = (most as u32, true); }
     p
 }
 
@@ -826,11 +826,13 @@ unsafe fn read(p: *mut Proc, t: *mut Thread, w: &mut WriteRead) -> i64 {
                 let (answer, files, label) = ((*c).answer, (*c).files, (*c).label);
                 if !answer { ((*t).caller, (*t).token, (*t).first_token) = (d.pid, (*c).token, (*c).first_token); }
                 if (*c).waits { ((*c).to, (*c).to_next, (*t).stack) = (t, (*t).stack, c); } else { (*b).call = null_mut(); give_back(c); }
-                let more = !answer && (*p).asked == 0 && (*p).idle_threads == 0 && (*p).started < (*p).most && (*t).looper != 0;
+                // The library in a child still counts its parent's threads, and would wait for them to answer calls.
+                let alone = (*p).forked && (*p).started == 0;
+                let more = whole && (!answer || alone) && (*p).asked == 0 && (*p).idle_threads == 0 && (*p).started < (*p).most && ((*t).looper != 0 || alone);
                 if more { (*p).asked += 1; }
                 l.unlock();
                 if files > 0 { for o in objects(place(p, b), b).filter(|o| (**o).kind == FILE) { ((*o).value, (*o).cookie) = (take_file((*o).cookie) as u32 as u64, 0); } }
-                if more && whole { core::ptr::write_unaligned(start as *mut u32, R_SPAWN); }
+                if more { core::ptr::write_unaligned(start as *mut u32, R_SPAWN); }
                 if label != u64::MAX { put!(hear(2, 72), d, (*p).at + label); } else { put!(hear(if answer { 3 } else { 2 }, 64), d); }
                 break;
             }

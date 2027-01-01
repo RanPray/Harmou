@@ -38,7 +38,7 @@ struct obj { u32 type, flags; u64 v, cookie; };
 #define R_DEAD _IO('r', 5)
 #define R_DEAD_BINDER _IOR('r', 15, u64)
 #define CHECK(x) do { if (!(x)) { printf("binder: failed: %s, line %d\n", #x, __LINE__); fflush(stdout); _exit(1); } } while (0)
-static int fd; static void *room;
+static int fd; static void *room; static u32 wanted;
 static void start(void) { fd = open("/dev/binder", O_RDWR | O_CLOEXEC); CHECK(fd >= 0); room = mmap(0, 1 << 20, PROT_READ, MAP_PRIVATE | MAP_NORESERVE, fd, 0); CHECK(room != MAP_FAILED); int v = 0; CHECK(!ioctl(fd, _IOWR('b', 9, int), &v) && v == 8); }
 struct buf { char b[512]; int n; };
 static void put(struct buf *b, const void *p, int n) { memcpy(b->b + b->n, p, n); b->n += n; }
@@ -54,6 +54,7 @@ static u32 hear(struct buf *out, struct tr *t) {
             if (c == _IOR('r', 7, char[16]) || c == _IOR('r', 8, char[16])) { struct buf b = {.n = 0}; put32(&b, c == _IOR('r', 7, char[16]) ? _IOW('c', 8, char[16]) : _IOW('c', 9, char[16])); put(&b, a, 16); tell(&b); }
             if (c == R_TR || c == R_REPLY) { memcpy(t, a, sizeof *t); return c; }
             if (c == R_DEAD_BINDER) { memcpy(&t->cookie, a, 8); return c; }
+            if (c == _IO('r', 13)) wanted++;
             if (c == R_DEAD || c == _IO('r', 17)) return c;
         }
         struct wr w = {out ? out->n : 0, 0, out ? (u64)out->b : 0, sizeof r, 0, (u64)r};
@@ -139,7 +140,8 @@ int main(void) {
     }
     int st; CHECK(wait(&st) > 0 && !st);
     for (int i = 0; i < 400 && n < 150; i++) { n = call(5, &x, 4, 0, 0); usleep(5000); } CHECK(n == 150); puts("news of its end");
-    if (!fork()) { /* with what its parent opened, as HarmonyOS' apps do with appspawn's */ CHECK(call(1, &x, 4, 0, 0) == 42 && call(6, &x, 4, 0, 0) == (u32)getpid()); _exit(0); }
+    u32 most = 3; CHECK(!ioctl(fd, _IOW('b', 5, u32), &most) && !wanted);
+    if (!fork()) { /* with what its parent opened, as HarmonyOS' apps do with appspawn's; it is asked for a thread */ CHECK(call(1, &x, 4, 0, 0) == 42 && call(6, &x, 4, 0, 0) == (u32)getpid() && wanted == 1); _exit(0); }
     CHECK(wait(&st) > 0 && !st && call(1, &x, 4, 0, 0) == 42); puts("a child with its parent's binder");
     for (int k = 0; k < 4; k++) if (!fork()) { start(); pthread_t t[4]; for (int i = 0; i < 4; i++) pthread_create(t + i, 0, caller, 0); for (int i = 0; i < 4; i++) pthread_join(t[i], 0); _exit(0); }
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
