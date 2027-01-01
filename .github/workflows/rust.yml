@@ -53,7 +53,11 @@ jobs:
       - name: Load the package
         run: |
           url=$(sed -n 's/^pub const URL: &str = "\(.*\)";/\1/p' rust/src/firmware.rs)
-          time curl -fsSL --retry 5 --retry-all-errors -C - -o "$RUNNER_TEMP/firmware.zip" "$url"
+          # Some of the server's machines stall; another try goes on where the last one stopped.
+          for i in $(seq 30); do
+            if curl -fsSL --connect-timeout 20 --speed-limit 10000000 --speed-time 15 -C - -o "$RUNNER_TEMP/firmware.zip" "$url"; then break; fi
+            ls -l "$RUNNER_TEMP/firmware.zip" || true; (( i < 30 ))
+          done
           ls -l "$RUNNER_TEMP/firmware.zip"
       - run: time rust/target/release/examples/install "$RUNNER_TEMP/firmware.zip" "$RUNNER_TEMP/harmony" && df -h .
       - run: bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root"
