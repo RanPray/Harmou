@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup target add aarch64-unknown-none-softfloat aarch64-unknown-linux-ohos && sudo apt-get update -q && sudo apt-get install -qy strace lld webp patchelf libvulkan-dev && df -h .
+      - run: rustup target add aarch64-unknown-none-softfloat aarch64-unknown-linux-ohos && sudo apt-get update -q && sudo apt-get install -qy strace lld webp patchelf libvulkan-dev gdb && sudo sysctl -q kernel.yama.ptrace_scope=0 && df -h .
       - run: cd rust/harker/runtime && cargo build --locked --release
       - run: cargo build --locked --release --manifest-path rust/Cargo.toml --example install --example machine
       - run: cd rust/drivers && bash build.sh "$RUNNER_TEMP/lay" && cargo build --locked --release -p link --example without_android
@@ -74,8 +74,10 @@ jobs:
           root="$RUNNER_TEMP/harmony/root"; ls -l "$root/vendor/etc/vulkan/icd.d" "$root/vendor/lib64/passthrough" "$root/vendor/lib64/chipsetsdk" | head -n 150
           if [ -d build/native ]; then rm -f "$root"/vendor/etc/vulkan/icd.d/*; cp -a build/native/. "$root/"; bash rust/harker/tests/lavapipe.sh "$root"; fi
           cp -a "$RUNNER_TEMP/lay/." "$root/"
-      - run: bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root" rust/drivers/target/release/examples/without_android rust/target/release/examples/machine
+      - run: export FAULT=$(sed -n 's/.*\[fault \([a-zA-Z0-9_.]*\)\].*/\1/p' <<< "$MESSAGE"); bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root" rust/drivers/target/release/examples/without_android rust/target/release/examples/machine
         env:
+          # [fault NAME] in the message looks at where that program faults.
+          MESSAGE: ${{ github.event.head_commit.message }}
           TRACE: ${{ contains(github.event.head_commit.message, '[trace]') && '1' || '' }}
       # The last pictures of its screen, small, in the log.
       - if: always()
