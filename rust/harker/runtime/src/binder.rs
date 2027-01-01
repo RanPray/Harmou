@@ -373,10 +373,17 @@ fn context_of(fd: u64) -> Option<usize> {
 }
 
 pub fn open(context: usize, flags: u64) -> i64 {
-    let Some(s) = shared::get() else { return -2 };
+    if shared::get().is_none() { return -2; }
     let fd = call(MEMFD, [c"binder".as_ptr() as u64, (flags & 0o2000000 != 0) as u64, 0, 0, 0, 0]);
     if fd < 0 { return fd; }
     call(FTRUNCATE, [fd as u64, ODD + context as u64, 0, 0, 0, 0]);
+    if !join(context) { call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]); return -12; }
+    fd
+}
+
+/// Makes this process a user of binder, if it is none yet.
+fn join(context: usize) -> bool {
+    let Some(s) = shared::get() else { return false };
     let h = here();
     if h.procs[context].is_null() {
         shared::note();
@@ -393,16 +400,30 @@ pub fn open(context: usize, flags: u64) -> i64 {
             }
         }
         l.unlock();
-        if h.procs[context].is_null() { call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]); return -12; }
+        if h.procs[context].is_null() { return false; }
         shared::keep_watch(s, pid);
     }
-    fd
+    true
+}
+
+/// What a process has told an open binder, for a child that goes on with the same one: where its room lies, how large, and how
+/// many threads it may have. appspawn opens binder and then forks HarmonyOS' apps.
+static SAID: [[AtomicU64; 3]; 3] = [const { [const { AtomicU64::new(0) }; 3] }; 3];
+fn child(context: usize, fd: u64) -> *mut Proc {
+    if !join(context) { return core::ptr::null_mut(); }
+    let [at, size, most] = [0, 1, 2].map(|i| SAID[context][i].load(Acquire));
+    // In the place of its parent's.
+    if at != 0 && mmap([at, size, READ, PRIVATE | FIXED, fd, 0]).is_none_or(|r| r < 0) { return core::ptr::null_mut(); }
+    let p = here().procs[context];
+    unsafe { (*p).most = most as u32; }
+    p
 }
 
 /// The room where a process receives. None: not a binder.
 pub fn mmap(a: [u64; 6]) -> Option<i64> {
     shared::get()?;
-    let p = here().procs[context_of(a[4])?];
+    let context = context_of(a[4])?;
+    let p = here().procs[context];
     if p.is_null() { return None; }
     // Files for this process may come as soon as others see its room.
     if own_socket() == 0 { return Some(-12); }
@@ -422,6 +443,8 @@ pub fn mmap(a: [u64; 6]) -> Option<i64> {
         }
         (*p).at = at;
     }
+    SAID[context][0].store(at, Release);
+    SAID[context][1].store(a[1], Release);
     l.unlock();
     Some(at as i64)
 }
@@ -908,8 +931,9 @@ pub unsafe fn ioctl(fd: u64, what: u32, a: u64) -> Option<i64> {
     if what >> 8 & 255 == b'A' as u32 { return tokens(what & 255, a); }
     // dma-buf has the same letter.
     let c = context_of(fd)?;
-    let p = here().procs[c];
-    if p.is_null() { return Some(-9); }
+    let mut p = here().procs[c];
+    if p.is_null() { p = child(c, fd); }
+    if p.is_null() { return Some(-12); }
     let l = lock();
     let t = thread(p);
     l.unlock();
@@ -919,7 +943,7 @@ pub unsafe fn ioctl(fd: u64, what: u32, a: u64) -> Option<i64> {
             if w.write > w.written { let r = write(p, t, w); if r != 0 { w.was_read = 0; return Some(r); } }
             if w.read > w.was_read { read(p, t, w) } else { 0 }
         }
-        5 => { (*p).most = *(a as *const u32); 0 }
+        5 => { (*p).most = *(a as *const u32); SAID[c][2].store((*p).most as u64, Release); 0 }
         n @ (7 | 13) => {
             let o = if n == 13 { *(a as *const Object) } else { Object { kind: 0, flags: 0, value: 0, cookie: 0 } };
             let l = lock();

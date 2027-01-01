@@ -69,7 +69,7 @@ bash rust/android/build-apk.sh --unsigned                         # an intermedi
 ## Next
 
 1. A result from a real phone: does r6 open (an early preview was black), does Harker's check pass, does the import end, does Settings, Test Harker run HarmonyOS' shell. The emulator test did not get the app into Arabic with Android's setting for one app's language; the phone's own language was not tried. Logs come from Settings, Share logs.
-2. The home screen in CI. render_service draws with Mesa's lavapipe (`harker/tests/lavapipe.sh`, `lavapipe.c`). On the first start HarmonyOS installs its apps for minutes and then activates user 100, which starts `com.ohos.sceneboard`. Pictures come as `SHEET` lines in the firmware job's log and HarmonyOS' own log as `HILOG` lines (base64, xz). `[fault NAME]` in the commit message attaches gdb to that program and tells where it faults (`harker/tests/fault.py`).
+2. The home screen in CI. render_service draws with Mesa's lavapipe (`harker/tests/lavapipe.sh`, `lavapipe.c`). On the first start HarmonyOS installs its apps for minutes and then activates user 100, which starts `com.ohos.sceneboard`. Pictures come as `SHEET` lines in the firmware job's log and HarmonyOS' own log as `HILOG` lines (base64, xz). `[fault NAME]` in the commit message attaches gdb to that program and tells where it faults (`harker/tests/fault.py`). `[look]` runs only `harker/tests/look.sh`, for questions about HarmonyOS' files.
 3. Speed: calls of HarmonyOS' C library go through a signal now. Rewriting them at install to jump into Harker saves that.
 4. Sound, network, sensors and the other devices of HarmonyOS. A notification that keeps the app alive in the background.
 5. Android's downloader cannot pause, so the app offers only cancel.

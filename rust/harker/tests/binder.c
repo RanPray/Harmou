@@ -139,6 +139,8 @@ int main(void) {
     }
     int st; CHECK(wait(&st) > 0 && !st);
     for (int i = 0; i < 400 && n < 150; i++) { n = call(5, &x, 4, 0, 0); usleep(5000); } CHECK(n == 150); puts("news of its end");
+    if (!fork()) { /* with what its parent opened, as HarmonyOS' apps do with appspawn's */ CHECK(call(1, &x, 4, 0, 0) == 42 && call(6, &x, 4, 0, 0) == (u32)getpid()); _exit(0); }
+    CHECK(wait(&st) > 0 && !st && call(1, &x, 4, 0, 0) == 42); puts("a child with its parent's binder");
     for (int k = 0; k < 4; k++) if (!fork()) { start(); pthread_t t[4]; for (int i = 0; i < 4; i++) pthread_create(t + i, 0, caller, 0); for (int i = 0; i < 4; i++) pthread_join(t[i], 0); _exit(0); }
     struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a);
     for (int k = 0; k < 4; k++) CHECK(wait(&st) > 0 && !st); puts("32000 calls from 16 threads");
