@@ -1,10 +1,6 @@
 # Every change is built from its sources and tested. The APK can be tried, but its key is made for that one build: it is no update for a release
-name: Build
+name: Legacy Android baseline
 on:
-  push:
-    branches: [main, harmou-0.1]
-    paths-ignore: ["**.md", ".github/ISSUE_TEMPLATE/**"]
-  pull_request: # always, because main waits for these checks; where only texts have changed the app is left out
   workflow_dispatch:
   workflow_call:
     inputs:

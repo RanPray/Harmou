@@ -16,6 +16,10 @@ On a supported Snapdragon phone, install the APK, confirm the first screen repor
 
 No physical Snapdragon phone is connected to this workspace. Live build and artifact status are recorded in GitHub Actions.
 
-## Rust requirement
+## Rust migration
 
-The owner asked for a full Rust implementation after the first Android baseline was pushed. This branch's Compose UI and the inherited Kotlin/Java and C/C++ runtime are a reference baseline. APKs from its original GitHub Actions run do not satisfy the Rust requirement. Preserve the device checks, Android locale default, red UI, and install/start behavior in the Rust implementation. Decide which native platform and driver dependencies are allowed before treating a build as full Rust.
+The working branch is `harmou`. The owner confirmed Rust for the app and **Harker**, the user-space runtime. Android's kernel and NDK, Adreno/Mesa and other GPU driver dependencies can remain native. Neither the Compose UI nor the inherited C/C++ runtime satisfies the Rust release requirement.
+
+The Rust workspace contains device eligibility and ordered Android locale selection. Harker currently owns the Linux host version check. These are shared policy modules. They do not yet launch the Android UI, unpack firmware, or start HarmonyOS. The original APK workflow is a manually invoked reference build. It must not be treated as a Harker release.
+
+Next integration: connect the Rust host checks and locales to a Rust Android activity; connect the approved firmware download/import and installation states; implement Harker process loading and host integration; then exercise display, touch, first boot, restart and errors on an Adreno phone. Only package a Rust APK for testing once it has an Android entry point. A firmware boot needs Harker integration and a real Snapdragon device.

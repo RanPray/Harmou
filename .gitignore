@@ -21,3 +21,5 @@ passphrase*
 *.key
 *.der
 *.tee/
+
+/rust/target/
