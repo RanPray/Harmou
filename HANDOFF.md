@@ -31,3 +31,5 @@ Next integration: connect firmware download/import and installation states, impl
 The signed ARM64 preview was built locally from commit `7fcad40` with Android NDK r29 and SDK build-tools 35.0.0. The APK is at `build/rust-android/harmou-0.1-arm64-rust-preview.apk` in the build workspace. Its SHA-256 is `f86d9c7236937ca1ad9b7ebfcd314a9eaf603e11e9fe8a5a1c271ca24110ba1c`.
 
 `apksigner verify` passed. AAPT reported package `app.harmou.android`, version `0.1` / code 1, Android 12 minimum and ARM64 native code. The packaged library exports the NativeActivity entry point and passes the APK alignment check. Installation and screen rendering have not been tested on a physical phone. The local build and the CI build may have different preview signing keys.
+
+The original Rust APK Actions run failed because the runner did not expose `sdkmanager` on PATH. The workflow now uses the same official Google platform, build-tools and NDK archives as the verified local build, with no dependency on an installed `sdkmanager`.

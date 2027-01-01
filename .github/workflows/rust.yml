@@ -21,9 +21,24 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup target add aarch64-linux-android
-      - run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;29.0.14206865"
-          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" bash rust/android/build-apk.sh
+      - name: Build and verify the ARM64 APK
+        run: |
+          sdk="${RUNNER_TEMP}/harmou-sdk"
+          mkdir -p "$sdk"/{platforms,build-tools,ndk}
+          base="https://dl.google.com/android/repository"
+          fetch() {
+            local archive="$1" destination="$2"
+            curl -fsSL --retry 2 "$base/$archive" -o "$sdk/$archive"
+            unzip -q "$sdk/$archive" -d "$sdk/$destination"
+            rm "$sdk/$archive"
+          }
+          fetch platform-35_r02.zip platforms & platform=$!
+          fetch build-tools_r35_linux.zip build-tools & tools=$!
+          fetch android-ndk-r29-linux.zip ndk & ndk=$!
+          wait "$platform"
+          wait "$tools"
+          wait "$ndk"
+          ANDROID_HOME="$sdk" ANDROID_NDK_HOME="$sdk/ndk/android-ndk-r29" bash rust/android/build-apk.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: harmou-0.1-arm64-rust-preview
