@@ -15,4 +15,5 @@ for p in init samgr sa_main hilogd; do
   printf '\n== %s: ' "$p"; file -b "$f" | cut -c1-120; try "/system/bin/$p" "$p"
 done
 head -c 1500 "$root/system/etc/init.cfg"
+printf '\n== kmsg\n'; head -n 60 "$root/../kmsg.log" | cut -c1-300
 exit $failed

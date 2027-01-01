@@ -181,10 +181,11 @@ impl App {
         if let Some(p) = android::phone() { about += &format!("{}, Android {} (SDK {})\n", p.model, p.android, p.sdk); }
         for c in &self.ui.checks { about += &format!("{}: {} ({:?}, {})\n", c.title, c.value, c.level, c.note); }
         about += &format!("firmware: {:?}\nfree: {:?}\n", self.ui.firmware, self.free());
-        let (data, title) = (self.data.clone(), text(self.ui.locale(), "share_logs"));
+        let (data, kmsg, title) = (self.data.clone(), self.harmony().join("kmsg.log"), text(self.ui.locale(), "share_logs"));
         std::thread::spawn(move || {
             let mut files = vec![("device.txt", about.into_bytes())];
             for name in ["harmou.log", "harmou.prev.log", "harker.log"] { if let Ok(b) = fs::read(data.join(name)) { files.push((name, logs::tail(b))); } }
+            if let Ok(b) = fs::read(kmsg) { files.push(("kmsg.log", logs::tail(b))); }
             if let Ok(o) = Command::new("/system/bin/logcat").args(["-d", "-v", "threadtime"]).output() { files.push(("logcat.txt", logs::tail(o.stdout))); }
             let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             android::share(&format!("harmou-logs-{time}.zip"), &logs::zip(&files), title);

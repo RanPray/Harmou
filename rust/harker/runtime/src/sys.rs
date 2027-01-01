@@ -149,7 +149,16 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
     };
     let flag = |i: usize, f: u64| a[i] & f != 0;
     Ok(match n {
-        OPENAT => at(0, !flag(2, 0o100000) && a[2] & 0o300 != 0o300)?,
+        OPENAT => {
+            place(a[0], given(a[1])?, !flag(2, 0o100000) && a[2] & 0o300 != 0o300, &mut out, &mut rest)?;
+            // The kernel's log is closed to apps: what HarmonyOS writes there goes into a file beside its root.
+            if out.get() == b"/dev/kmsg" && a[2] & 3 != 0 {
+                out.cut(0);
+                out.add(me().root).and(out.add(b"/../kmsg.log")).map_err(|e| -(e as i64))?;
+                return Ok(call(OPENAT, [AT_CWD, out.zero() as u64, 0o2101 | a[2] & 0o2000000, 0o600, 0, 0]));
+            }
+            call(OPENAT, [AT_CWD, out.zero() as u64, a[2], a[3], 0, 0])
+        }
         // Programs fall back to openat.
         OPENAT2 => ENOSYS,
         MKDIRAT | UNLINKAT | MKNODAT => at(0, false)?,

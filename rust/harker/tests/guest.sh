@@ -74,6 +74,8 @@ same '/bin/script one' 'script /bin/script one'
 same 'seq 1 2000 | wc -l; echo x > /dev/null; ls /dev/null' $'2000\n/dev/null'
 same '/bin/nothing; echo $?' $'sh: /bin/nothing: not found\n127'
 same 'for i in $(seq 1 200); do /bin/true || echo bad; done; echo done' done
+same 'echo a word > /dev/kmsg' ''
+[[ "$(cat "$t/kmsg.log")" == "a word" ]] || { echo "FAILED: the kernel's log"; failed=1; }
 "$harker" --self-test "$t"
 if [[ -e "$t/harker-self-test" ]]; then echo "FAILED: the self-test left its file"; failed=1; fi
 time PATH=/bin "$harker" "$root" /bin/sh sh -c 'for i in $(seq 1 500); do /bin/true; done'
