@@ -68,7 +68,7 @@ struct Thread {
     idle: Link, proc: *mut Proc, tls: u64, next: *mut Thread,
     event: AtomicU32, looper: u32, todo: Link, stack: *mut Call, sent: Work, more_sent: u32, error: u32,
     /// Of the caller that is served, and of this thread itself where it has set one.
-    token: u64, first_token: u64, caller: u32, own_id: u32, own_token: u64, own_first: u64,
+    token: u64, first_token: u64, caller: u32, own_id: u32, own_token: u64, own_first: u64, manages: *mut Node,
 }
 const REGISTERED: u32 = 1;
 const ENTERED: u32 = 2;
@@ -938,6 +938,7 @@ pub unsafe fn ioctl(fd: u64, what: u32, a: u64) -> Option<i64> {
     if p.is_null() { return Some(-12); }
     let l = lock();
     let t = thread(p);
+    if !(*t).manages.is_null() && (*space()).managers[c].is_null() { ((*space()).managers[c], (*t).manages) = ((*t).manages, null_mut()); }
     l.unlock();
     Some(match what & 255 {
         1 => {
@@ -952,7 +953,9 @@ pub unsafe fn ioctl(fd: u64, what: u32, a: u64) -> Option<i64> {
             let m = addr_of_mut!((*space()).managers[c]);
             let r = if !(*m).is_null() { -16 } else {
                 let n = node(p, o.value, Some((o.cookie, o.flags)));
-                ((*n).strong, (*n).told_strong, (*n).told_weak, *m) = ((*n).strong + 1, true, true, n);
+                // Others hear of it at this thread's next call: HarmonyOS' library notes its object only after this one, and
+                // whoever had asked in between would end samgr.
+                ((*n).strong, (*n).told_strong, (*n).told_weak, (*t).manages) = ((*n).strong + 1, true, true, n);
                 0
             };
             l.unlock();

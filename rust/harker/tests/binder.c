@@ -125,7 +125,7 @@ int main(void) {
     { int st; CHECK(wait(&st) > 0 && !st); }
     int up[2]; CHECK(!pipe(up));
     pid_t manager = fork();
-    if (!manager) { start(); CHECK(!ioctl(fd, _IOW('b', 7, int), 0)); CHECK(write(up[1], "x", 1) == 1); pthread_t t; for (int i = 0; i < 3; i++) pthread_create(&t, 0, worker, 0); serve(); }
+    if (!manager) { start(); CHECK(!ioctl(fd, _IOW('b', 7, int), 0)); int v; CHECK(!ioctl(fd, _IOWR('b', 9, int), &v) && write(up[1], "x", 1) == 1); pthread_t t; for (int i = 0; i < 3; i++) pthread_create(&t, 0, worker, 0); serve(); }
     char c; CHECK(read(up[0], &c, 1) == 1);
     start();
     u32 x = 41; CHECK(call(1, &x, 4, 0, 0) == 42); puts("call and answer");
