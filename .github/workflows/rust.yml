@@ -140,7 +140,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup target add aarch64-linux-android aarch64-unknown-none-softfloat
+      - run: rustup target add aarch64-linux-android aarch64-unknown-none-softfloat aarch64-unknown-linux-ohos && sudo apt-get update -q && sudo apt-get install -qy lld
+      # Built by native.yml.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/native
+          key: native-${{ hashFiles('drivers/**', 'chip/**', 'protocol/**', 'tools/sysroot.sh', 'rust/drivers/native.sh') }}
+          restore-keys: native-
+      - name: HarmonyOS' side of the drivers
+        run: |
+          mkdir "$RUNNER_TEMP/lay"; if [ -d build/native ]; then cp -a build/native/. "$RUNNER_TEMP/lay/"; else echo "::warning::no graphics drivers in this APK"; fi
+          bash rust/drivers/build.sh "$RUNNER_TEMP/lay"; du -sh "$RUNNER_TEMP/lay"; echo "HARMOU_LAY=$RUNNER_TEMP/lay" >> "$GITHUB_ENV"
       - name: Build the unsigned ARM64 APK
         run: |
           sdk="${RUNNER_TEMP}/harmou-sdk"

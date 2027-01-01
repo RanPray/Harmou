@@ -1,0 +1,74 @@
+//! Starts HarmonyOS in Harker and follows how far it comes.
+use crate::{android, harker, screen, News};
+use harmou::machine::{self, Input, Machine};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// What HarmonyOS' services report, in the order they usually come, and how full that is.
+const WAY: [(&str, &str, f32); 9] = [
+    ("bootevent.samgr.ready", "b_services", 0.15),
+    ("bootevent.hdf_devmgr.ready", "b_services", 0.22),
+    ("bootevent.appspawn.started", "b_services", 0.30),
+    ("bootevent.composer_host.ready", "b_screen", 0.38),
+    ("bootevent.renderservice.ready", "b_screen", 0.50),
+    ("bootevent.appfwk.ready", "b_screen", 0.62),
+    ("bootevent.bootanimation.started", "b_screen", 0.70),
+    ("bms.main.bundles.ready", "b_home", 0.85),
+    ("bootevent.launcher.ready", "b_home", 1.0),
+];
+
+/// The drivers that came with this APK, put over HarmonyOS' own once for each version of it.
+fn lay(dir: &Path, version: &str) -> io::Result<()> {
+    let (root, mark) = (dir.join("root"), dir.join("laid"));
+    if fs::read_to_string(&mark).is_ok_and(|v| v == version) { return Ok(()); }
+    let all = android::asset(c"lay.tar").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this APK has no drivers"))?;
+    // HUAWEI's own graphics driver would be found first.
+    for f in fs::read_dir(root.join("vendor/etc/vulkan/icd.d"))?.flatten() { fs::remove_file(f.path())?; }
+    let mut tar = Command::new("/system/bin/tar").args(["-x", "-f", "-", "-C"]).arg(&root).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let written = io::Write::write_all(&mut tar.stdin.take().unwrap(), &all);
+    let end = tar.wait_with_output()?;
+    if !end.status.success() { return Err(io::Error::other(format!("tar: {}", String::from_utf8_lossy(&end.stderr).trim()))); }
+    written?;
+    fs::write(mark, version)
+}
+
+pub struct Start { pub version: String, pub zone: String, pub size: (u32, u32), pub hz: i32, pub dpi: i32 }
+
+/// Runs it until it ends or `stop` is set.
+pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop: &Arc<AtomicBool>, tell: &dyn Fn(News)) -> io::Result<()> {
+    lay(dir, &s.version)?;
+    let root = dir.join("root");
+    *input.lock().unwrap() = Some(machine::prepare(dir, &Machine { w: s.size.0, h: s.size.1, zone: &s.zone })?);
+    screen::open(&root, s.size.0 as i32, s.size.1 as i32, s.hz, s.dpi)?;
+    let kmsg = dir.join("kmsg.log");
+    let _ = fs::remove_file(&kmsg);
+    let mut init = harker().ok_or(io::ErrorKind::NotFound)?
+        .arg(&root).args(["/system/bin/init", "init"])
+        .env_clear().env("PATH", "/system/bin:/vendor/bin")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(log)?).spawn()?;
+    let (mut read, mut left, mut shown) = (0, String::new(), false);
+    let end = loop {
+        if let Some(s) = init.try_wait()? { break Err(io::Error::other(format!("init ended: {s}"))); }
+        // With init, Harker ends all the others.
+        if stop.load(Relaxed) { init.kill()?; init.wait()?; break Ok(()); }
+        if let Ok(mut f) = File::open(&kmsg) {
+            let mut b = vec![];
+            f.seek(SeekFrom::Start(read))?;
+            read += f.read_to_end(&mut b)? as u64;
+            left += &String::from_utf8_lossy(&b);
+            for (event, stage, level) in WAY { if left.contains(event) { tell(News::Way(stage, level, event)); } }
+            // The start of a name may be at the end of what there is so far.
+            let keep = (left.len().saturating_sub(64)..left.len()).find(|i| left.is_char_boundary(*i)).unwrap_or(left.len());
+            left.drain(..keep);
+        }
+        if !shown && screen::count() > 0 { shown = true; tell(News::Shown); }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    *input.lock().unwrap() = None;
+    end
+}

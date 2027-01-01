@@ -73,7 +73,7 @@
     <string name="harmou_remove_q">ファームウェアを削除しますか？</string>
     <string name="harmou_remove_t">ダウンロードしたファイルと準備したシステムをこの端末から削除します。</string>
     <string name="harmou_remove_short">削除</string>
-    <string name="harmou_no_boot">このバージョンではまだ起動できません。HarmonyOS を動かす Harker は開発中です。</string>
+    <string name="harmou_no_boot">起動はテスト中です。ホーム画面の前に HarmonyOS が止まることがあります。</string>
     <string name="harmou_device">端末</string>
     <string name="harmou_device_text">Harmou に必要なものと、この端末の状態です。</string>
     <string name="harmou_settings">設定</string>
@@ -111,4 +111,8 @@
     <string name="harmou_gpu_bad">Adreno または Mali が必要です。</string>
     <string name="harmou_e_model">これは別の端末または別のバージョン用です。</string>
     <string name="harmou_gpu_mali">Mali。PanVK を使います。実機では未確認です。</string>
+    <string name="harmou_children">子プロセス</string>
+    <string name="harmou_children_ok">HarmonyOS のすべてのプログラムを実行できます。</string>
+    <string name="harmou_children_14">Android は 32 個を超えるプログラムを持つアプリを止めます。開発者向けオプションで「子プロセスの制限を無効化」をオンにしてください。</string>
+    <string name="harmou_children_12">Android は 32 個を超えるプログラムを持つアプリを止めます。ADB で解除してください: adb shell settings put global settings_enable_monitor_phantom_procs false</string>
 </resources>

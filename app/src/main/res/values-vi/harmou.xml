@@ -73,7 +73,7 @@
     <string name="harmou_remove_q">Xóa firmware?</string>
     <string name="harmou_remove_t">Tệp đã tải và hệ thống đã chuẩn bị sẽ bị xóa khỏi điện thoại này.</string>
     <string name="harmou_remove_short">Xóa</string>
-    <string name="harmou_no_boot">Phiên bản này chưa khởi động được. Harker, phần chạy HarmonyOS, vẫn đang được xây dựng.</string>
+    <string name="harmou_no_boot">Tính năng khởi động đang được thử. HarmonyOS có thể dừng trước màn hình chính.</string>
     <string name="harmou_device">Thiết bị</string>
     <string name="harmou_device_text">Những gì Harmou cần và điện thoại này có.</string>
     <string name="harmou_settings">Cài đặt</string>
@@ -111,4 +111,8 @@
     <string name="harmou_gpu_bad">Cần Adreno hoặc Mali.</string>
     <string name="harmou_e_model">Gói này dành cho thiết bị hoặc phiên bản khác.</string>
     <string name="harmou_gpu_mali">Mali, qua PanVK. Chưa thử trên điện thoại.</string>
+    <string name="harmou_children">Tiến trình con</string>
+    <string name="harmou_children_ok">Android cho phép mọi chương trình của HarmonyOS chạy.</string>
+    <string name="harmou_children_14">Android dừng ứng dụng có hơn 32 chương trình. Trong Tùy chọn nhà phát triển, hãy bật Tắt giới hạn tiến trình con.</string>
+    <string name="harmou_children_12">Android dừng ứng dụng có hơn 32 chương trình. Gỡ giới hạn bằng ADB: adb shell settings put global settings_enable_monitor_phantom_procs false</string>
 </resources>

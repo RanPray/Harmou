@@ -19,7 +19,7 @@ fn boot(name: &str) -> Boot {
         "b4" => ("b_home", 0.93, "com.ohos.sceneboard", None),
         _ => ("harker_stops", 0.47, "render_service: signal 6", Some(Err(()))),
     };
-    Boot { title: "boot_title", stage, level, line: line.into(), end }
+    Boot { title: "boot_title", stage, level, line: line.into(), end, shown: false }
 }
 
 fn main() {
@@ -36,7 +36,8 @@ fn main() {
     let down = Firmware::Downloading { done: total * 42 / 100, total, waiting: false };
     // Name, page, firmware, page to go to, frames after that, a place held by a finger.
     type Shot = (&'static str, Screen, Firmware, Option<Screen>, u32, Option<(f32, f32)>);
-    let shots: [Shot; 19] = [
+    let shots: [Shot; 20] = [
+        ("9-installed", Screen::Main(0), Firmware::Installed, None, 0, None),
         ("b1", Screen::Boot, Firmware::Installed, None, 0, None),
         ("b2", Screen::Boot, Firmware::Installed, None, 0, None),
         ("b3", Screen::Boot, Firmware::Installed, None, 0, None),

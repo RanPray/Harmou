@@ -170,6 +170,29 @@ pub fn version() -> Option<(String, i32)> {
     })
 }
 
+/// A file that came in the APK.
+pub fn asset(name: &std::ffi::CStr) -> Option<Vec<u8>> {
+    let app = APP.lock().unwrap().clone()?;
+    let mut a = app.asset_manager().open(name)?;
+    let mut b = vec![];
+    std::io::Read::read_to_end(&mut a, &mut b).ok()?;
+    Some(b)
+}
+
+pub fn zone() -> Option<String> {
+    with(|env, _| { let z = env.call_static_method("java/util/TimeZone", "getDefault", "()Ljava/util/TimeZone;", &[])?.l()?; text(env, &z, "getID") })
+}
+
+/// One of Android's settings for the whole phone; None where it isn't set or can't be read.
+pub fn setting(name: &str) -> Option<String> {
+    with(|env, act| {
+        let resolver = env.call_method(act, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
+        let name = env.new_string(name)?;
+        let v = env.call_static_method("android/provider/Settings$Global", "getString", "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;", &[(&resolver).into(), (&name).into()])?.l()?;
+        string(env, v)
+    }).filter(|v| !v.is_empty())
+}
+
 // ----- Other apps -----
 
 pub fn to_back() { with(|env, act| env.call_method(act, "moveTaskToBack", "(Z)Z", &[true.into()])?.z()); }

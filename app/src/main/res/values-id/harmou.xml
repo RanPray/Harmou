@@ -73,7 +73,7 @@
     <string name="harmou_remove_q">Hapus firmware?</string>
     <string name="harmou_remove_t">File unduhan dan sistem yang sudah disiapkan akan dihapus dari HP ini.</string>
     <string name="harmou_remove_short">Hapus</string>
-    <string name="harmou_no_boot">Tombol mulai belum aktif di versi ini. Harker, bagian yang menjalankan HarmonyOS, masih dibangun.</string>
+    <string name="harmou_no_boot">Fitur mulai masih diuji. HarmonyOS bisa berhenti sebelum homescreen.</string>
     <string name="harmou_device">Perangkat</string>
     <string name="harmou_device_text">Yang Harmou butuhkan, dan yang dimiliki HP ini.</string>
     <string name="harmou_settings">Setelan</string>
@@ -111,4 +111,8 @@
     <string name="harmou_gpu_bad">Butuh Adreno atau Mali.</string>
     <string name="harmou_e_model">Paket ini untuk perangkat atau versi lain.</string>
     <string name="harmou_gpu_mali">Mali, lewat PanVK. Belum dicoba di HP.</string>
+    <string name="harmou_children">Proses turunan</string>
+    <string name="harmou_children_ok">Android mengizinkan semua program HarmonyOS berjalan.</string>
+    <string name="harmou_children_14">Android menghentikan aplikasi dengan lebih dari 32 program. Di Opsi pengembang, aktifkan Nonaktifkan pembatasan proses turunan.</string>
+    <string name="harmou_children_12">Android menghentikan aplikasi dengan lebih dari 32 program. Matikan batas ini lewat ADB: adb shell settings put global settings_enable_monitor_phantom_procs false</string>
 </resources>

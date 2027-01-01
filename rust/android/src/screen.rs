@@ -3,7 +3,7 @@
 //! libnativewindow (Android 10 and later).
 use link::{format, what, Head, Layer, Message, LAYERS, SOCKET};
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int, c_long, c_void, CStr};
+use std::ffi::{c_char, c_int, c_void};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering::*};
@@ -24,7 +24,6 @@ extern "C" {
     fn AHardwareBuffer_allocate(d: *const Description, out: *mut Raw) -> c_int;
     fn AHardwareBuffer_describe(b: Raw, d: *mut Description);
     fn AHardwareBuffer_release(b: Raw);
-    fn AHardwareBuffer_acquire(b: Raw);
     fn ANativeWindow_acquire(w: Raw);
     fn ANativeWindow_release(w: Raw);
 }

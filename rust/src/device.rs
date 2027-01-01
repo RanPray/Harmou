@@ -23,6 +23,8 @@ pub struct Device {
     /// Whether Harker's own test passed here, once it has run.
     pub harker: Option<bool>,
     pub installed: bool,
+    /// Android ends the programs of an app beyond 32.
+    pub limited: bool,
 }
 
 pub fn checks(d: &Device) -> Vec<Check> {
@@ -37,6 +39,8 @@ pub fn checks(d: &Device) -> Vec<Check> {
         row("smartphone", "Android", d.android.clone(), d.android_api >= MIN_ANDROID_API, ["android_ok", "android_bad"]),
         row("terminal", "Kernel", d.kernel.split('-').next().unwrap_or("—").into(), harker::supports_host_kernel(&d.kernel), ["kernel_ok", "kernel_bad"]),
     ];
+    let lift = if d.android_api >= 34 { "children_14" } else { "children_12" };
+    all.push(Check { icon: "layers", title: "children", value: String::new(), note: if d.limited { lift } else { "children_ok" }, level: if d.limited { Level::Warn } else { Level::Ok } });
     // Room can be made, so it does not rule the phone out.
     if all[3].level == Level::Fail { all[3].level = Level::Warn; }
     if let Some(ok) = d.harker { all.push(row("layers", "harker", String::new(), ok, ["harker_ok", "harker_bad"])); }
@@ -49,11 +53,13 @@ mod tests {
 
     #[test]
     fn only_what_passes_is_called_good() {
-        let mut d = Device { chip: "SM8735".into(), arm64: true, gpu: Gpu::Adreno, gpu_name: "Adreno".into(), memory: Some(7_500_000_000), free: Some(40_000_000_000), android_api: 36, android: "16".into(), kernel: "6.6.30-android15-8".into(), harker: Some(true), installed: false };
+        let mut d = Device { chip: "SM8735".into(), arm64: true, gpu: Gpu::Adreno, gpu_name: "Adreno".into(), memory: Some(7_500_000_000), free: Some(40_000_000_000), android_api: 36, android: "16".into(), kernel: "6.6.30-android15-8".into(), harker: Some(true), installed: false, limited: false };
         assert!(checks(&d).iter().all(|c| c.level == Level::Ok));
         (d.free, d.gpu) = (Some(29_999_999_999), Gpu::Mali);
         let c = checks(&d);
         assert_eq!((c[1].level, c[3].level, c[3].note), (Level::Warn, Level::Warn, "storage_min"));
+        d.limited = true;
+        assert_eq!((checks(&d)[6].level, checks(&d)[6].note), (Level::Warn, "children_14"));
         d.installed = true;
         assert_eq!(checks(&d)[3].level, Level::Ok);
         (d.memory, d.kernel, d.harker, d.arm64) = (None, "4.14.117".into(), Some(false), false);

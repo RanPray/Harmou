@@ -73,7 +73,7 @@
     <string name="harmou_remove_q">Remove the firmware?</string>
     <string name="harmou_remove_t">The downloaded file and the prepared system are deleted from this phone.</string>
     <string name="harmou_remove_short">Remove</string>
-    <string name="harmou_no_boot">Start is not in this version yet. Harker, the part that runs HarmonyOS, is still being built.</string>
+    <string name="harmou_no_boot">Starting is being tested. HarmonyOS may stop before its home screen.</string>
     <string name="harmou_device">Device</string>
     <string name="harmou_device_text">What Harmou needs, and what this phone has.</string>
     <string name="harmou_settings">Settings</string>
@@ -111,4 +111,8 @@
     <string name="harmou_gpu_bad">Needs Adreno or Mali.</string>
     <string name="harmou_e_model">This package is for another device or version.</string>
     <string name="harmou_gpu_mali">Mali, through PanVK. Not tried on phones yet.</string>
+    <string name="harmou_children">Child processes</string>
+    <string name="harmou_children_ok">Android lets HarmonyOS run all of its programs.</string>
+    <string name="harmou_children_14">Android stops apps with more than 32 programs. In Developer options, turn on Disable child process restrictions.</string>
+    <string name="harmou_children_12">Android stops apps with more than 32 programs. Lift this with ADB: adb shell settings put global settings_enable_monitor_phantom_procs false</string>
 </resources>

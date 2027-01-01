@@ -73,7 +73,7 @@
     <string name="harmou_remove_q">删除固件？</string>
     <string name="harmou_remove_t">下载的文件和准备好的系统将从这部手机中删除。</string>
     <string name="harmou_remove_short">删除</string>
-    <string name="harmou_no_boot">此版本还不能启动。运行 HarmonyOS 的 Harker 仍在开发中。</string>
+    <string name="harmou_no_boot">启动功能仍在测试。HarmonyOS 可能在进入主屏幕前停止。</string>
     <string name="harmou_device">设备</string>
     <string name="harmou_device_text">Harmou 的要求与这部手机的情况。</string>
     <string name="harmou_settings">设置</string>
@@ -111,4 +111,8 @@
     <string name="harmou_gpu_bad">需要 Adreno 或 Mali。</string>
     <string name="harmou_e_model">此软件包适用于其他设备或版本。</string>
     <string name="harmou_gpu_mali">Mali，通过 PanVK。尚未在手机上测试。</string>
+    <string name="harmou_children">子进程</string>
+    <string name="harmou_children_ok">Android 允许 HarmonyOS 的所有程序运行。</string>
+    <string name="harmou_children_14">Android 会停止超过 32 个程序的应用。请在开发者选项中打开“停用子进程限制”。</string>
+    <string name="harmou_children_12">Android 会停止超过 32 个程序的应用。请用 ADB 解除：adb shell settings put global settings_enable_monitor_phantom_procs false</string>
 </resources>

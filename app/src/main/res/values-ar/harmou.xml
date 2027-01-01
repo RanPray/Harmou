@@ -73,7 +73,7 @@
     <string name="harmou_remove_q">هل تريد إزالة البرنامج الثابت؟</string>
     <string name="harmou_remove_t">سيُحذف الملف الذي نُزّل والنظام المجهز من هذا الهاتف.</string>
     <string name="harmou_remove_short">إزالة</string>
-    <string name="harmou_no_boot">زر التشغيل غير متاح في هذا الإصدار بعد. ما زال Harker، الجزء الذي يشغّل HarmonyOS، قيد البناء.</string>
+    <string name="harmou_no_boot">التشغيل قيد الاختبار. قد يتوقف HarmonyOS قبل شاشته الرئيسية.</string>
     <string name="harmou_device">الجهاز</string>
     <string name="harmou_device_text">ما يحتاجه Harmou وما يملكه هذا الهاتف.</string>
     <string name="harmou_settings">الإعدادات</string>
@@ -111,4 +111,8 @@
     <string name="harmou_gpu_bad">يلزم Adreno أو Mali.</string>
     <string name="harmou_e_model">هذه الحزمة لجهاز أو إصدار آخر.</string>
     <string name="harmou_gpu_mali">رسومات Mali عبر PanVK. لم تُجرَّب على الهواتف بعد.</string>
+    <string name="harmou_children">العمليات الفرعية</string>
+    <string name="harmou_children_ok">يسمح Android بتشغيل كل برامج HarmonyOS.</string>
+    <string name="harmou_children_14">يوقف Android التطبيقات التي لديها أكثر من 32 برنامجًا. في خيارات المطوّرين، فعّل إيقاف قيود العمليات الفرعية.</string>
+    <string name="harmou_children_12">يوقف Android التطبيقات التي لديها أكثر من 32 برنامجًا. أزل الحد عبر ADB: adb shell settings put global settings_enable_monitor_phantom_procs false</string>
 </resources>

@@ -64,14 +64,14 @@ pub enum Level { Ok, Warn, Fail }
 
 /// A program of HarmonyOS that Harker runs: what its screen shows. `stage` is the key of a text.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Boot { pub title: &'static str, pub stage: &'static str, pub level: f32, pub line: String, pub end: Option<Result<(), ()>> }
+pub struct Boot { pub title: &'static str, pub stage: &'static str, pub level: f32, pub line: String, pub end: Option<Result<(), ()>>, /** HarmonyOS has shown a picture. */ pub shown: bool }
 
 /// One line of the device check. `title` and `note` are keys of texts.
 pub struct Check { pub icon: &'static str, pub title: &'static str, pub value: String, pub note: &'static str, pub level: Level }
 
 /// What the app around the UI has to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Event { Recheck, Download, Cancel, Import, Prepare, Remove, Source, Language(Option<Locale>), SetupDone, StorageSettings, TestHarker, StopBoot, ShareLogs }
+pub enum Event { Recheck, Download, Cancel, Import, Prepare, Remove, Source, Language(Option<Locale>), SetupDone, StorageSettings, TestHarker, Start, StopBoot, ShareLogs, Enter }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Screen { Setup(u8), Main(u8), Language, Boot }
@@ -350,6 +350,8 @@ impl Ui {
             Screen::Setup(n) if n > 0 => self.show(Screen::Setup(n - 1)),
             Screen::Main(n) if n > 0 => self.show(Screen::Main(0)),
             Screen::Language => self.show(Screen::Main(2)),
+            // HarmonyOS goes on behind other apps; its button stops it.
+            Screen::Boot if self.boot.as_ref().is_some_and(|b| b.title == "boot_title" && b.end.is_none()) => return false,
             Screen::Boot => { self.events.push(Event::StopBoot); self.boot = None; self.show(Screen::Main(2)); }
             _ => return false,
         }
@@ -421,7 +423,8 @@ impl Ui {
                 self.events.push(e);
                 match e {
                     Event::SetupDone => self.show(Screen::Main(0)),
-                    Event::TestHarker => self.show(Screen::Boot),
+                    Event::TestHarker | Event::Start => self.show(Screen::Boot),
+                    Event::StopBoot => { self.boot = None; self.show(Screen::Main(0)); }
                     _ => {}
                 }
             }
@@ -628,8 +631,11 @@ impl Ui {
             let note = d.t(if let Firmware::Failed(why) = f { why } else { "no_boot" });
             d.para(x + 24.0, y + 136.0, 12.5, Medium, cream(0.86), note, w - 48.0);
         }
-        // Start stays off until Harker can boot; a pressable button would promise it.
         let (bx, by, bw, bh) = (x + 20.0, y + h - 68.0, w - 40.0, 50.0);
+        if f == Firmware::Installed {
+            let t = d.t("start");
+            return { self.button(d, bx, by, bw, bh, Some("play"), t, Kind::Soft, Action::Tell(Event::Start)); y + h };
+        }
         d.fill(bx, by, bw, bh, bh / 2.0, rgba(CREAM, 0.20));
         let t = d.t("start");
         let tw = d.width(16.5, Bold, t).min(bw - 70.0);
@@ -722,9 +728,10 @@ impl Ui {
         let lines = d.lines(12.5, Medium, &b.line, w);
         for (i, l) in lines.iter().take(4).enumerate() { d.center(cx, y + 316.0 + 18.0 * i as f32, 12.5, Medium, cream(0.75), l, w); }
         let by = self.h - self.bottom - 74.0;
-        let (close, logs) = (d.t(if b.end.is_some() { "close" } else { "stop" }), d.t("share_logs"));
+        let close = d.t(if b.end.is_some() { "close" } else { "stop" });
+        let (logs, a) = if b.shown && b.end.is_none() { (d.t("open"), Event::Enter) } else { (d.t("share_logs"), Event::ShareLogs) };
         let half = (self.w - 44.0) / 2.0;
-        for (x, label, a) in [(16.0, close, Action::Back), (28.0 + half, logs, Action::Tell(Event::ShareLogs))] {
+        for (x, label, a) in [(16.0, close, if b.end.is_some() { Action::Back } else { Action::Tell(Event::StopBoot) }), (28.0 + half, logs, Action::Tell(a))] {
             let p = self.pressing(a);
             d.fill(x - 2.0 * p, by + 2.5 * p, half + 4.0 * p, 54.0 - 5.0 * p, 27.0, cream(0.18 + 0.12 * p.clamp(0.0, 1.0)));
             if p > 0.01 { d.light((x, by, half, 54.0), 27.0, self.finger, 0xFFFFFF, 0.4 * p.min(1.0)); }

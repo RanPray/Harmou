@@ -2,11 +2,13 @@
 #![cfg(target_os = "android")]
 
 mod android;
+mod harmony;
 mod screen;
 
 use android::Download;
 use harmou::device::{self, Device, Gpu};
 use harmou::locale::Locale;
+use harmou::machine::{Finger, Input};
 use harmou::text::text;
 use harmou::ui::{Boot, Event, Firmware, Ui, REPOSITORY};
 use harmou::{atlas::Atlas, firmware, gfx, logs};
@@ -25,7 +27,7 @@ use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
 use winit::window::{Window, WindowId};
 
 /// What the threads tell the window.
-enum News { Picked, Progress(f32), Installed(Result<(), &'static str>), SelfTest(bool), Line(String), Ran(bool) }
+enum News { Picked, Progress(f32), Installed(Result<(), &'static str>), SelfTest(bool), Line(String), Ran(bool), Way(&'static str, f32, &'static str), Shown, Ended(bool) }
 
 struct Screen { window: Arc<Window>, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration }
 
@@ -46,6 +48,12 @@ struct App {
     download: Option<i64>,
     poll: Instant,
     stop: Arc<AtomicBool>,
+    input: Arc<Mutex<Option<Input>>>,
+    /// A start of HarmonyOS hasn't ended yet.
+    runs: bool,
+    /// HarmonyOS has the window and the fingers; each of them has a place of its own.
+    live: bool,
+    fingers: [Option<u64>; 10],
 }
 
 impl App {
@@ -127,6 +135,8 @@ impl App {
             kernel: fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_else(|_| kernel()).trim().into(),
             harker: self.device.as_ref().and_then(|d| d.harker),
             installed: self.ui.firmware == Firmware::Installed,
+            // shortcut: a limit that was only made higher with ADB's device_config can't be seen from an app.
+            limited: !android::setting("settings_enable_monitor_phantom_procs").is_some_and(|v| v == "false" || v == "0"),
         };
         self.ui.free = device.free;
         self.ui.checks = device::checks(&device);
@@ -167,7 +177,7 @@ impl App {
 
     /// Runs HarmonyOS' own shell in Harker and shows what it says.
     fn test_harker(&mut self) {
-        self.ui.boot = Some(Boot { title: "harker_running", stage: "b_system", level: 0.1, line: String::new(), end: None });
+        self.ui.boot = Some(Boot { title: "harker_running", stage: "b_system", level: 0.1, line: String::new(), end: None, shown: false });
         self.stop = Arc::new(AtomicBool::new(false));
         let (news, stop, root, log) = (self.news.clone(), self.stop.clone(), self.harmony().join("root"), self.data.join("harker.log"));
         std::thread::spawn(move || {
@@ -175,6 +185,44 @@ impl App {
             if let Err(e) = &r { log::warn!("harker: {e}"); }
             let _ = news.send_event(News::Ran(r.unwrap_or(false)));
         });
+    }
+
+    fn start(&mut self) {
+        // The one before is still being ended.
+        if self.runs { self.ui.boot = Some(Boot { title: "boot_title", stage: "b_system", level: 0.0, line: String::new(), end: Some(Err(())), shown: false }); return; }
+        let Some(window) = self.screen.as_ref().map(|s| s.window.clone()) else { return };
+        self.ui.boot = Some(Boot { title: "boot_title", stage: "b_system", level: 0.03, line: String::new(), end: None, shown: false });
+        self.runs = true;
+        self.stop = Arc::new(AtomicBool::new(false));
+        let size = window.inner_size();
+        let hz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60, |r| (r as i32 + 500) / 1000);
+        let s = harmony::Start { version: self.ui.version.clone(), zone: android::zone().unwrap_or("Etc/UTC".into()), size: (size.width, size.height), hz, dpi: (window.scale_factor() * 160.0) as i32 };
+        let (news, stop, dir, log, input) = (self.news.clone(), self.stop.clone(), self.harmony(), self.data.join("harker.log"), self.input.clone());
+        std::thread::spawn(move || {
+            let r = harmony::run(&dir, &log, &s, &input, &stop, &|n| { let _ = news.send_event(n); });
+            if let Err(e) = &r { log::warn!("HarmonyOS: {e}"); }
+            let _ = news.send_event(News::Ended(r.is_ok()));
+        });
+    }
+
+    /// Gives HarmonyOS the window, or takes it back for Harmou's own pages.
+    fn show_harmony(&mut self, on: bool) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let native = self.screen.as_ref().and_then(|s| match s.window.window_handle().ok()?.as_raw() { RawWindowHandle::AndroidNdk(h) => Some(h.a_native_window.as_ptr()), _ => None });
+        self.live = on;
+        self.fingers = [None; 10];
+        screen::set_window(native.filter(|_| on));
+        let (add, remove) = if on { (WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty()) } else { (WindowManagerFlags::empty(), WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON) };
+        self.activity.set_window_flags(add, remove);
+    }
+
+    fn finger(&mut self, id: u64, phase: TouchPhase, x: i32, y: i32) {
+        let down = phase == TouchPhase::Started;
+        let Some(slot) = self.fingers.iter().position(|f| if down { f.is_none() } else { *f == Some(id) }) else { return };
+        let what = match phase { TouchPhase::Started => Finger::Down, TouchPhase::Moved => Finger::Move, _ => Finger::Up };
+        self.fingers[slot] = (what != Finger::Up).then_some(id);
+        let count = self.fingers.iter().flatten().count();
+        if let Some(i) = self.input.lock().unwrap().as_mut() { i.touch(slot as u32, what, x, y, count); }
     }
 
     fn share_logs(&self) {
@@ -223,6 +271,8 @@ impl App {
             Event::Language(l) => { let _ = match l { Some(l) => fs::write(self.data.join("language"), l.tag()), None => fs::remove_file(self.data.join("language")) }; }
             Event::SetupDone => { let _ = File::create(self.data.join("setup_done")); }
             Event::TestHarker => self.test_harker(),
+            Event::Start => self.start(),
+            Event::Enter => self.show_harmony(true),
             Event::StopBoot => self.stop.store(true, Relaxed),
             Event::ShareLogs => self.share_logs(),
         }
@@ -320,11 +370,12 @@ impl ApplicationHandler<News> for App {
         self.ui.phone = Locale::from_android_tags(android::languages().unwrap_or_default().split(','));
         if self.device.is_none() { self.find(); self.self_test(); }
         self.check();
+        if self.live { self.show_harmony(true); }
         self.redraw();
     }
 
     // Android takes the window away when the app goes to the background.
-    fn suspended(&mut self, _: &ActiveEventLoop) { self.screen = None; }
+    fn suspended(&mut self, _: &ActiveEventLoop) { screen::set_window(None); self.screen = None; }
 
     fn user_event(&mut self, _: &ActiveEventLoop, news: News) {
         match news {
@@ -347,6 +398,16 @@ impl ApplicationHandler<News> for App {
             }
             News::SelfTest(ok) => { if let Some(d) = &mut self.device { d.harker = Some(ok); self.ui.checks = device::checks(d); } }
             News::Line(l) => if let Some(b) = &mut self.ui.boot { b.level = (b.level + 0.15).min(0.9); b.line = l; },
+            News::Way(stage, level, event) => if let Some(b) = self.ui.boot.as_mut().filter(|b| level > b.level) {
+                log::info!("HarmonyOS: {event}");
+                (b.stage, b.level, b.line) = (stage, level, event.into());
+            },
+            News::Shown => if let Some(b) = &mut self.ui.boot { b.shown = true; self.show_harmony(true); },
+            News::Ended(ok) => {
+                self.runs = false;
+                if self.live { self.show_harmony(false); }
+                if let Some(b) = &mut self.ui.boot { b.end = Some(if ok { Ok(()) } else { Err(()) }); }
+            }
             News::Ran(ok) => if let Some(b) = &mut self.ui.boot {
                 (b.stage, b.end) = if ok { ("harker_runs", Some(Ok(()))) } else { ("harker_stops", Some(Err(()))) };
                 if ok { b.level = 1.0; }
@@ -373,9 +434,14 @@ impl ApplicationHandler<News> for App {
                 if moving { self.redraw(); }
                 return;
             }
+            WindowEvent::Touch(t) if self.live => { self.finger(t.id, t.phase, t.location.x as i32, t.location.y as i32); return; }
             WindowEvent::Touch(t) => {
                 let phase = match t.phase { TouchPhase::Started => 0, TouchPhase::Moved => 1, TouchPhase::Ended => 2, TouchPhase::Cancelled => 3 };
                 self.ui.touch(t.id, phase, t.location.x as f32 / s, t.location.y as f32 / s);
+            }
+            // Back to Harmou's page, from which HarmonyOS can be opened again or stopped.
+            WindowEvent::KeyboardInput { event, .. } if self.live && matches!(event.logical_key, Key::Named(NamedKey::GoBack | NamedKey::BrowserBack)) => {
+                if event.state == ElementState::Pressed { self.show_harmony(false); }
             }
             WindowEvent::KeyboardInput { event, .. } if matches!(event.logical_key, Key::Named(NamedKey::GoBack | NamedKey::BrowserBack)) => {
                 if event.state == ElementState::Pressed && !event.repeat && !self.ui.back() { android::to_back(); }
@@ -458,6 +524,7 @@ fn android_main(activity: AndroidApp) {
         activity, news, data, ui,
         atlas: Atlas::new(), instance: None, adapter: None, renderer: None, screen: None, device: None,
         last: Instant::now(), bars: 0, download: None, poll: Instant::now(), stop: Arc::new(AtomicBool::new(false)),
+        input: Arc::default(), runs: false, live: false, fingers: [None; 10],
     };
     if let Err(e) = event_loop.run_app(&mut app) { log::error!("{e}"); }
 }

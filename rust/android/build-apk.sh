@@ -43,6 +43,11 @@ cargo run --quiet --locked --manifest-path "$root/rust/android/dex/Cargo.toml" -
 android="$root/rust/android"
 "$tools/aapt2" compile --dir "$android/res" -o "$stage/resources.zip"
 "$tools/aapt2" link -o "$stage/unsigned.apk" -I "$platform" --manifest "$android/AndroidManifest.xml" "$stage/resources.zip"
+# HarmonyOS' side of the drivers: a folder to lay over its "/", made by rust/drivers.
+if [[ -n "${HARMOU_LAY:-}" ]]; then
+    mkdir "$stage/assets" && tar -C "$HARMOU_LAY" --owner=0 --group=0 -cf "$stage/assets/lay.tar" .
+    (cd "$stage" && zip -q unsigned.apk assets/lay.tar)
+fi
 (cd "$stage" && zip -q unsigned.apk classes.dex lib/"$abi"/*.so)
 "$tools/zipalign" -f -P 16 4 "$stage/unsigned.apk" "$out/aligned.apk"
 
