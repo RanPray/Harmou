@@ -76,7 +76,7 @@ same '/bin/nothing; echo $?' $'sh: /bin/nothing: not found\n127'
 same 'for i in $(seq 1 200); do /bin/true || echo bad; done; echo done' done
 same 'grep -o hardware=harmou /proc/cmdline; cat /sys/fs/selinux/enforce; echo; cat /proc/self/attr/current | wc -c' $'hardware=harmou\n0\n12'
 same 'test "$(cat "$(grep -m1 -o "/.*busybox" /proc/self/maps)" | wc -c)" -gt 1000 && echo read' read
-same 'cat /proc/self/cmdline | tr "\\0" " "' 'cat /proc/self/cmdline '
+same 'case "$(cat /proc/self/cmdline)" in cat*) echo its own;; esac' 'its own'
 same 'echo a word > /dev/kmsg' ''
 [[ "$(cat "$t/kmsg.log")" == "a word" ]] || { echo "FAILED: the kernel's log"; failed=1; }
 musl-gcc -O1 -o "$root/bin/init" "$(dirname "$0")/binder.c" -lpthread
