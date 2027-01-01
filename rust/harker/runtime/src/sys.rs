@@ -27,8 +27,8 @@ const RIGHTS: [u64; 8] = [8, 22, 23, 24, 27, 28, 35, 47];
 
 #[repr(C)]
 struct Step { code: u16, yes: u8, no: u8, value: u32 }
-/// The ioctls answered here: of binder, the access tokens, ashmem, files that are sealed, and the signing of code.
-const LETTERS: [u8; 5] = [b'b', b'A', 0x77, b'f', b'k'];
+/// The ioctls answered here: of binder, the access tokens, ashmem, files that are sealed, the signing of code, and input.
+const LETTERS: [u8; 6] = [b'b', b'A', 0x77, b'f', b'k', b'E'];
 /// Private, and without room set aside.
 const BINDER_MAP: u32 = 0x4002;
 

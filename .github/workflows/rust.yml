@@ -47,10 +47,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup target add aarch64-unknown-none-softfloat aarch64-unknown-linux-ohos && sudo apt-get update -q && sudo apt-get install -qy strace lld webp && df -h .
+      - run: rustup target add aarch64-unknown-none-softfloat aarch64-unknown-linux-ohos && sudo apt-get update -q && sudo apt-get install -qy strace lld webp patchelf && df -h .
       - run: cd rust/harker/runtime && cargo build --locked --release
-      - run: cargo build --locked --release --manifest-path rust/Cargo.toml --example install
+      - run: cargo build --locked --release --manifest-path rust/Cargo.toml --example install --example machine
       - run: cd rust/drivers && bash build.sh "$RUNNER_TEMP/lay" && cargo build --locked --release -p link --example without_android
+      # Built by native.yml; without it HarmonyOS has nothing to draw with, and the rest is tried all the same.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/native
+          key: native-${{ hashFiles('drivers/**', 'chip/**', 'protocol/**', 'tools/sysroot.sh', 'rust/drivers/native.sh') }}
+          restore-keys: native-
       - name: Load the package
         run: |
           url=$(sed -n 's/^pub const URL: &str = "\(.*\)";/\1/p' rust/src/firmware.rs)
@@ -63,7 +69,12 @@ jobs:
           [[ "$(stat -c %s "$out")" == "$size" ]]
           ls -l "$RUNNER_TEMP/firmware.zip"
       - run: time rust/target/release/examples/install "$RUNNER_TEMP/firmware.zip" "$RUNNER_TEMP/harmony" && df -h .
-      - run: cp -a "$RUNNER_TEMP/lay/." "$RUNNER_TEMP/harmony/root/" && bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root" rust/drivers/target/release/examples/without_android
+      - name: Lay the drivers over it
+        run: |
+          root="$RUNNER_TEMP/harmony/root"; ls -l "$root/vendor/etc/vulkan/icd.d" "$root/vendor/lib64/passthrough" "$root/vendor/lib64/chipsetsdk" | head -n 150
+          if [ -d build/native ]; then rm -f "$root"/vendor/etc/vulkan/icd.d/*; cp -a build/native/. "$root/"; bash rust/harker/tests/lavapipe.sh "$root"; fi
+          cp -a "$RUNNER_TEMP/lay/." "$root/"
+      - run: bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root" rust/drivers/target/release/examples/without_android rust/target/release/examples/machine
         env:
           TRACE: ${{ contains(github.event.head_commit.message, '[trace]') && '1' || '' }}
       # The last pictures of its screen, small, in the log.

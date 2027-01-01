@@ -3,7 +3,7 @@
 use crate::kernel::*;
 use crate::shared;
 
-/// shortcut: one machine for all; the model, the country and a serial number belong here before HarmonyOS is set up.
+/// For a start without `harmou::machine`, which writes one into the folder above HarmonyOS' "/".
 const CMDLINE: &[u8] = b"ohos.boot.hardware=harmou ohos.boot.sn=0 ohos.boot.mode=normal ohos.boot.reboot_reason=AP_S_COLDBOOT ohos.boot.root_package=true ohos.boot.by=harker\n";
 
 /// Services for what is not there: measuring, HUAWEI's statistics, the secure world, NearLink, and a watchdog that would end it all.
@@ -50,7 +50,11 @@ fn label(path: &[u8], flags: u64) -> Option<i64> {
 /// `path`: as HarmonyOS knows it.
 pub fn open(path: &[u8], flags: u64) -> Option<i64> {
     if path.starts_with(b"/proc/") {
-        if path == b"/proc/cmdline" { return Some(holding(&[CMDLINE])); }
+        if path == b"/proc/cmdline" {
+            let mut b = harker::path::Buf::new();
+            let made = if b.add(crate::me().root).and_then(|_| b.add(b"/../cmdline")).is_ok() { call(OPENAT, [AT_CWD, b.zero() as u64, 0o2000000, 0, 0, 0]) } else { -1 };
+            return Some(if made >= 0 { made } else { holding(&[CMDLINE]) });
+        }
         if path == b"/proc/self/ns/mnt" { return Some(crate::mounted::save(flags & 0o2000000 == 0)); }
         return label(path, flags);
     }
@@ -109,6 +113,7 @@ pub unsafe fn ioctl(fd: u64, what: u32, arg: u64) -> Option<i64> {
         }
         _ => {}
     }
+    if what >> 8 & 0xff == b'E' as u32 { return input(fd, what, arg); }
     if what >> 8 & 0xff == b'k' as u32 { return is(fd, b"code_sign").then_some(0); }
     if what >> 8 & 0xff != 0x77 { return None; }
     const SEAL: u64 = 1033;
@@ -123,6 +128,64 @@ pub unsafe fn ioctl(fd: u64, what: u32, arg: u64) -> Option<i64> {
         6 => if call(FCNTL, [fd, SEALS, 0, 0, 0, 0]) & 0x10 != 0 { 5 } else { 7 },
         _ => -25,
     })
+}
+
+/// The questions about an input device. /dev/input/event0 is the touch screen and event1 the keys: pipes that the app writes
+/// the kernel's events into (`harmou::machine`).
+pub unsafe fn input(fd: u64, what: u32, arg: u64) -> Option<i64> {
+    let mut path = [0u8; 1024];
+    let n = call(READLINKAT, [AT_CWD, crate::sys::fd_name(fd as u32).as_ptr() as u64, path.as_mut_ptr() as u64, 1024, 0, 0]);
+    let touch = match path.get(..n.max(0) as usize)?.strip_prefix(crate::me().root)? { b"/dev/input/event0" => true, b"/dev/input/event1" => false, _ => return None };
+    let (n, room) = (what & 0xff, (what >> 16 & 0x3fff) as usize);
+    let mut b = [0u64; 96];
+    let size = room.min(size_of_val(&b));
+    let words = b.as_mut_ptr() as *mut u32;
+    let bits = |all: &[u32]| for k in all { *(words as *mut u64).add(*k as usize / 64) |= 1 << (k % 64); };
+    let mut answer = size;
+    let mut name = |s: &[u8]| { core::ptr::copy_nonoverlapping(s.as_ptr(), words as *mut u8, s.len()); answer = s.len().min(size); };
+    match n {
+        1 => *words = 0x10001,
+        2 => { let ids = words as *mut u16; for (i, v) in [6, 1, 1, 1].iter().enumerate() { *ids.add(i) = *v; } }
+        6 => name(if touch { b"harmou touch screen\0" } else { b"harmou keys\0" }),
+        7 => name(if touch { b"harmou/input0\0" } else { b"harmou/input1\0" }),
+        8 => return Some(-2),
+        // A screen that is touched itself.
+        9 => if touch { bits(&[1]) },
+        // For each finger one value: no finger has a number yet.
+        0x0a => {
+            let asked = *(arg as *const u32);
+            *words = asked;
+            if asked == 0x39 { for i in 1..size / 4 { *words.add(i) = u32::MAX; } }
+        }
+        0x18..=0x1b => {}
+        0x20 => bits(if touch { &[0, 1, 3] } else { &[0, 1] }),
+        0x21 => bits(if touch { &[0x14a] } else { &[113, 114, 115, 116, 158] }),
+        0x23 => if touch { bits(&[0, 1, 0x2f, 0x35, 0x36, 0x39]) },
+        0x22 | 0x24..=0x3f => {}
+        0x40..=0x7f if touch => {
+            let most = match n - 0x40 { 0 | 0x35 => points(0) - 1, 1 | 0x36 => points(1) - 1, 0x2f => 9, 0x39 => 65535, _ => return Some(-22) };
+            *words.add(2) = most;
+            // Points for each millimetre, of which HarmonyOS makes the size of the glass.
+            if matches!(n - 0x40, 0 | 1 | 0x35 | 0x36) { *words.add(5) = 16; }
+        }
+        // To have it alone, and the clock of its events, which is the steady one.
+        0x90 | 0xa0 => return Some(0),
+        3 => return Some(-38),
+        _ => return Some(-22),
+    }
+    core::ptr::copy_nonoverlapping(words as *const u8, arg as *mut u8, size);
+    Some(answer as i64)
+}
+
+/// The screen's width or height, which the app has written down.
+fn points(which: usize) -> u32 {
+    let mut b = harker::path::Buf::new();
+    if b.add(crate::me().root).and_then(|_| b.add(b"/sys/devices/virtual/input/input0/size")).is_err() { return 1; }
+    let fd = call(OPENAT, [AT_CWD, b.zero() as u64, 0o2000000, 0, 0, 0]);
+    let mut t = [0u8; 32];
+    let n = call(PREAD, [fd as u64, t.as_mut_ptr() as u64, 32, 0, 0, 0]);
+    if fd >= 0 { call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]); }
+    t[..n.max(0) as usize].split(|c| *c == b' ').nth(which).map_or(1, |w| w.iter().filter(|c| c.is_ascii_digit()).fold(0, |n, c| n * 10 + (c - b'0') as u32)).max(1)
 }
 
 /// Who is at the other end of a socket, as the kernel tells it: HarmonyOS' number and user in the place of Android's.

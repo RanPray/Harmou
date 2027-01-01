@@ -7,5 +7,6 @@ pub mod gfx;
 pub mod image;
 pub mod locale;
 pub mod logs;
+pub mod machine;
 pub mod text;
 pub mod ui;

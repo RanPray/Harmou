@@ -1,0 +1,158 @@
+//! The machine that HarmonyOS finds itself on: folders, devices and descriptions that a kernel and a boot loader would give.
+//! Made anew before each start. The list follows Droidmony's Main.java (AGPL-3.0).
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{symlink, OpenOptionsExt};
+use std::path::Path;
+
+/// The screen in points, and Android's name of the time zone.
+pub struct Machine<'a> { pub w: u32, pub h: u32, pub zone: &'a str }
+
+/// Where the fingers and keys go in.
+pub struct Input { touch: File, keys: File }
+
+const FOLDERS: &str = "log mnt/sandbox mnt/data updater eng_system eng_chipset module_update dev/unix/socket dev/memcg dev/cpuset dev/cpuctl dev/__parameters__ storage config cust data tmp sys dev/input sys/dev/char sys/class/input";
+
+fn put(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(p) = path.parent() { fs::create_dir_all(p)?; }
+    // Changed in place only where it has changed: many of these files belong to the firmware.
+    if fs::read(path).is_ok_and(|b| b == text.as_bytes()) { return Ok(()); }
+    fs::write(path, text)
+}
+
+fn clear(folder: &Path) -> io::Result<()> { match fs::remove_dir_all(folder) { Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e), _ => fs::create_dir_all(folder) } }
+
+/// Twelve signs of its own, so that it is no real device's; HarmonyOS makes its device number from it.
+fn serial(dir: &Path) -> io::Result<String> {
+    let path = dir.join("serial");
+    if let Ok(s) = fs::read_to_string(&path) { if s.len() == 16 { return Ok(s); } }
+    let mut b = [0u8; 12];
+    File::open("/dev/urandom")?.read_exact(&mut b)?;
+    let s = format!("HRMU{}", b.map(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[b as usize % 32] as char).iter().collect::<String>());
+    put(&path, &s)?;
+    Ok(s)
+}
+
+/// An input device is a pipe (Harker answers the questions about it), with a description as the kernel gives one.
+fn device(root: &Path, n: u32, name: &str, what: &str) -> io::Result<File> {
+    let own = root.join(format!("sys/devices/virtual/input/input{n}"));
+    let event = own.join(format!("event{n}"));
+    put(&own.join("name"), &format!("{name}\n"))?;
+    put(&own.join("uevent"), &format!("PRODUCT=6/1/1/1\nNAME=\"{name}\"\nPHYS=\"harmou/input{n}\"\n{what}"))?;
+    put(&event.join("uevent"), &format!("MAJOR=13\nMINOR={}\nDEVNAME=input/event{n}\n", 64 + n))?;
+    put(&event.join("dev"), &format!("13:{}\n", 64 + n))?;
+    symlink("../../../../../class/input", own.join("subsystem"))?;
+    symlink("../../../../../../class/input", event.join("subsystem"))?;
+    symlink(format!("../../devices/virtual/input/input{n}"), root.join(format!("sys/class/input/input{n}")))?;
+    symlink(format!("../../devices/virtual/input/input{n}/event{n}"), root.join(format!("sys/class/input/event{n}")))?;
+    symlink(format!("../../devices/virtual/input/input{n}/event{n}"), root.join(format!("sys/dev/char/13:{}", 64 + n)))?;
+    let pipe = root.join(format!("dev/input/event{n}"));
+    let path = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes())?;
+    extern "C" { fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32; }
+    if unsafe { mkfifo(path.as_ptr(), 0o600) } != 0 { return Err(io::Error::last_os_error()); }
+    // Never waits for a reader.
+    File::options().read(true).write(true).custom_flags(0o4000).open(pipe)
+}
+
+/// `dir`: the folder with HarmonyOS' root in it.
+pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
+    let root = &dir.join("root");
+    for f in ["dev/input", "sys/dev", "sys/devices/virtual/input", "sys/class/input"] { clear(&root.join(f))?; }
+    for f in FOLDERS.split(' ') { fs::create_dir_all(root.join(f))?; }
+    // init waits five seconds for it otherwise.
+    File::create(root.join("dev/console"))?;
+
+    // What a boot loader of HUAWEI's tells: the model, whose settings are then used, the country and the serial number. init takes
+    // the end of the line for a part of the last value, so that is one nobody reads.
+    let serial = serial(dir)?;
+    let mut models: Vec<String> = fs::read_dir(root.join("sys_prod/variant/hw_oem")).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+    models.sort();
+    let model = models.first().map_or(String::new(), |v| format!("devmodel={v} certifiedModel={v} "));
+    let country = if root.join("cust/hw/cn").is_dir() { "vendorcountry=hw/cn " } else { "" };
+    put(&dir.join("cmdline"), &format!("ohos.boot.hardware=harmou ohos.boot.mode=normal ohos.boot.reboot_reason=AP_S_COLDBOOT ohos.boot.root_package=true {model}{country}oemSn={serial} ohos.boot.sn={serial} quiet\n"))?;
+
+    if root.join("sys_prod/etc/param").is_dir() {
+        put(&root.join("sys_prod/etc/param/harmou.para"), &format!("const.graphics.rgba_1010108_supported=false\npersist.sys.graphic.hdrimage.enabled=0\npersist.sys.graphic.hdrvideo.enabled=0\npersist.time.timezone={}\n", m.zone))?;
+    }
+    // Packages for a country and its apps are not in the firmware's file: told that they are there, HarmonyOS shows an error in place of its version.
+    let parts = root.join("sys_prod/etc/xml/compose_package_content.xml");
+    if let Ok(x) = fs::read_to_string(&parts) { if !root.join("preload/etc/param/meta.para").exists() { put(&parts, &x.replace(">yes<", ">no<"))?; } }
+
+    for (name, v) in [("address", "00:00:00:00:00:00"), ("mtu", "65536"), ("carrier", "1"), ("operstate", "unknown"), ("type", "772"), ("ifindex", "1"), ("flags", "0x9")] { put(&root.join("sys/class/net/lo").join(name), &format!("{v}\n"))?; }
+    for (name, v) in [("type", "Battery"), ("present", "1"), ("status", "Discharging"), ("health", "Good"), ("capacity", "80"), ("voltage_now", "4000000"), ("current_now", "-300000"), ("temp", "300"), ("technology", "Li-poly"), ("charge_full", "5000000"), ("charge_counter", "4000000")] {
+        put(&root.join("sys/class/power_supply/battery").join(name), &format!("{v}\n"))?;
+    }
+
+    put(&root.join("sys/devices/virtual/input/input0/size"), &format!("{} {}", m.w, m.h))?;
+    Ok(Input {
+        touch: device(root, 0, "harmou touch screen", "PROP=2\nEV=b\nKEY=400 0 0 0 0 0\nABS=260800000000003\n")?,
+        keys: device(root, 1, "harmou keys", "PROP=0\nEV=3\nKEY=40000000 1e000000000000 0\n")?,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Finger { Down, Move, Up }
+
+impl Input {
+    /// One finger, of ten, at a point of the screen; `fingers`: how many are down now.
+    pub fn touch(&mut self, slot: u32, what: Finger, x: i32, y: i32, fingers: usize) {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let mut e = vec![(3, 0x2f, slot as i32)];
+        match what {
+            Finger::Up => e.push((3, 0x39, -1)),
+            w => {
+                if w == Finger::Down { e.push((3, 0x39, (NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xffff) as i32)); }
+                e.extend([(3, 0x35, x), (3, 0x36, y)]);
+            }
+        }
+        if what == Finger::Down && fingers == 1 { e.push((1, 0x14a, 1)); }
+        if what == Finger::Up && fingers == 0 { e.push((1, 0x14a, 0)); }
+        send(&mut self.touch, &e);
+    }
+    /// 116 is the power button, 158 the way back, 114 and 115 change the volume.
+    pub fn key(&mut self, code: u16, down: bool) { send(&mut self.keys, &[(1, code, down as i32)]); }
+}
+
+/// As the kernel writes its input events: time, kind, code, value, and at last that they belong together.
+fn send(to: &mut File, events: &[(u16, u16, i32)]) {
+    #[repr(C)]
+    struct Time { s: i64, n: i64 }
+    extern "C" { fn clock_gettime(clock: i32, t: *mut Time) -> i32; }
+    let mut t = Time { s: 0, n: 0 };
+    unsafe { clock_gettime(1, &mut t); }
+    let mut b = Vec::with_capacity(24 * (events.len() + 1));
+    for (kind, code, value) in events.iter().copied().chain([(0, 0, 0)]) {
+        b.extend(t.s.to_ne_bytes());
+        b.extend((t.n / 1000).to_ne_bytes());
+        b.extend(kind.to_ne_bytes());
+        b.extend(code.to_ne_bytes());
+        b.extend(value.to_ne_bytes());
+    }
+    // A full pipe means that nobody reads: then nothing is lost.
+    let _ = to.write(&b);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_machine_twice() {
+        let dir = std::env::temp_dir().join(format!("harmou-machine-{}", std::process::id()));
+        fs::create_dir_all(dir.join("root/sys_prod/variant/hw_oem/ABC-AL10")).unwrap();
+        let m = Machine { w: 1080, h: 2400, zone: "Asia/Jakarta" };
+        prepare(&dir, &m).unwrap();
+        let first = fs::read_to_string(dir.join("cmdline")).unwrap();
+        let mut input = prepare(&dir, &m).unwrap();
+        assert_eq!(first, fs::read_to_string(dir.join("cmdline")).unwrap());
+        assert!(first.contains(" devmodel=ABC-AL10 ") && first.ends_with(" quiet\n"));
+        assert_eq!(fs::read_to_string(dir.join("root/sys/class/input/event0/dev")).unwrap(), "13:64\n");
+        input.touch(0, Finger::Down, 5, 6, 1);
+        let mut b = [0u8; 24 * 6];
+        input.touch.read_exact(&mut b).unwrap();
+        let e: Vec<(u16, u16, i32)> = b.chunks(24).map(|c| (u16::from_ne_bytes([c[16], c[17]]), u16::from_ne_bytes([c[18], c[19]]), i32::from_ne_bytes(c[20..24].try_into().unwrap()))).collect();
+        assert_eq!(e, [(3, 0x2f, 0), (3, 0x39, e[1].2), (3, 0x35, 5), (3, 0x36, 6), (1, 0x14a, 1), (0, 0, 0)]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

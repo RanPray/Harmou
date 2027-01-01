@@ -7,7 +7,7 @@ publish = false
 
 [workspace]
 members = ["harker", "android"]
-exclude = ["harker/runtime"]
+exclude = ["harker/runtime", "drivers"]
 resolver = "2"
 
 [dependencies]

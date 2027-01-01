@@ -2,6 +2,7 @@
 #![cfg(target_os = "android")]
 
 mod android;
+mod screen;
 
 use android::Download;
 use harmou::device::{self, Device, Gpu};

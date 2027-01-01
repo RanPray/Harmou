@@ -1,0 +1,311 @@
+//! HarmonyOS' screen on Android: gives its programs memory for their pictures and hands these to Android's compositor, which
+//! puts the layers together without a copy. The other side is `rust/drivers`. Uses Android's own functions of libandroid and
+//! libnativewindow (Android 10 and later).
+use link::{format, what, Head, Layer, Message, LAYERS, SOCKET};
+use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_long, c_void, CStr};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+type Raw = *mut c_void;
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Description { w: u32, h: u32, layers: u32, format: u32, usage: u64, stride: u32, rest: u32, rest2: u64 }
+#[repr(C)]
+struct Area { left: i32, top: i32, right: i32, bottom: i32 }
+#[repr(C)]
+struct NativeHandle { version: c_int, fds: c_int, ints: c_int, data: [c_int; 0] }
+
+#[link(name = "nativewindow")]
+extern "C" {
+    fn AHardwareBuffer_allocate(d: *const Description, out: *mut Raw) -> c_int;
+    fn AHardwareBuffer_describe(b: Raw, d: *mut Description);
+    fn AHardwareBuffer_release(b: Raw);
+    fn AHardwareBuffer_acquire(b: Raw);
+    fn ANativeWindow_acquire(w: Raw);
+    fn ANativeWindow_release(w: Raw);
+}
+#[link(name = "android")]
+extern "C" {
+    fn ASurfaceControl_createFromWindow(w: Raw, name: *const c_char) -> Raw;
+    fn ASurfaceControl_create(parent: Raw, name: *const c_char) -> Raw;
+    fn ASurfaceControl_release(s: Raw);
+    fn ASurfaceTransaction_create() -> Raw;
+    fn ASurfaceTransaction_delete(t: Raw);
+    fn ASurfaceTransaction_apply(t: Raw);
+    fn ASurfaceTransaction_reparent(t: Raw, s: Raw, parent: Raw);
+    fn ASurfaceTransaction_setVisibility(t: Raw, s: Raw, v: i8);
+    fn ASurfaceTransaction_setZOrder(t: Raw, s: Raw, z: i32);
+    fn ASurfaceTransaction_setBuffer(t: Raw, s: Raw, b: Raw, fence: c_int);
+    fn ASurfaceTransaction_setGeometry(t: Raw, s: Raw, from: *const Area, to: *const Area, turn: i32);
+    fn ASurfaceTransaction_setBufferTransparency(t: Raw, s: Raw, v: i8);
+    fn ASurfaceTransaction_setBufferAlpha(t: Raw, s: Raw, v: f32);
+    fn ASurfaceTransaction_setColor(t: Raw, s: Raw, r: f32, g: f32, b: f32, a: f32, space: i32);
+    fn ASurfaceTransaction_setOnComplete(t: Raw, data: Raw, f: extern "C" fn(Raw, Raw));
+    fn ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats: Raw, s: Raw) -> c_int;
+    fn AChoreographer_getInstance() -> Raw;
+    fn AChoreographer_postFrameCallback64(c: Raw, f: extern "C" fn(i64, Raw), data: Raw);
+    fn ALooper_prepare(options: c_int) -> Raw;
+    fn ALooper_pollOnce(ms: c_int, fd: *mut c_int, events: *mut c_int, data: *mut Raw) -> c_int;
+}
+
+/// Android's memory for a picture.
+struct Buffer(Raw);
+unsafe impl Send for Buffer {}
+unsafe impl Sync for Buffer {}
+impl Drop for Buffer { fn drop(&mut self) { unsafe { AHardwareBuffer_release(self.0) } } }
+
+/// A part of Android's picture, which one layer is shown in.
+struct Surface(Raw);
+unsafe impl Send for Surface {}
+unsafe impl Sync for Surface {}
+impl Drop for Surface { fn drop(&mut self) { unsafe { ASurfaceControl_release(self.0) } } }
+
+struct Window { root: Surface, layers: Vec<Arc<Surface>>, shown: [Option<Arc<Buffer>>; LAYERS], native: Raw }
+unsafe impl Send for Window {}
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            let t = ASurfaceTransaction_create();
+            ASurfaceTransaction_reparent(t, self.root.0, std::ptr::null_mut());
+            ASurfaceTransaction_apply(t);
+            ASurfaceTransaction_delete(t);
+            ANativeWindow_release(self.native);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Screen {
+    pictures: Mutex<HashMap<u64, Arc<Buffer>>>,
+    window: Mutex<Option<Window>>,
+    /// The last layers, for a window that comes later.
+    last: Mutex<Vec<Layer>>,
+    size: Mutex<Head>,
+    display: Mutex<Option<Arc<OwnedFd>>>,
+    count: AtomicU64,
+}
+static SCREEN: OnceLock<Screen> = OnceLock::new();
+fn screen() -> &'static Screen { SCREEN.get_or_init(Screen::default) }
+
+/// How many pictures HarmonyOS has shown.
+pub fn count() -> u64 { screen().count.load(Relaxed) }
+
+/// Listens for HarmonyOS, whose "/" is `root`. The size is that of its screen for as long as it runs.
+pub fn open(root: &Path, w: i32, h: i32, hz: i32, dpi: i32) -> std::io::Result<()> {
+    *screen().size.lock().unwrap() = Head { what: what::HELLO, n: 1, w, h, hz, dpi, ..Default::default() };
+    screen().count.store(0, Relaxed);
+    let path = root.join(&SOCKET[1..]);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let _ = std::fs::remove_file(&path);
+    // The path is longer than a socket's name may be, so it is told from its folder.
+    let folder = std::fs::File::open(path.parent().unwrap())?;
+    let name = format!("/proc/self/fd/{}/{}", folder.as_raw_fd(), path.file_name().unwrap().to_str().unwrap());
+    let s = unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 { return Err(std::io::Error::last_os_error()); }
+        let s = OwnedFd::from_raw_fd(fd);
+        let mut a: libc::sockaddr_un = std::mem::zeroed();
+        a.sun_family = libc::AF_UNIX as _;
+        for (to, c) in a.sun_path.iter_mut().zip(name.bytes()) { *to = c as _; }
+        if libc::bind(fd, (&a as *const libc::sockaddr_un).cast(), size_of::<libc::sockaddr_un>() as u32) != 0 || libc::listen(fd, 64) != 0 { return Err(std::io::Error::last_os_error()); }
+        s
+    };
+    std::thread::spawn(move || loop {
+        let fd = unsafe { libc::accept4(s.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC) };
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted { continue; }
+            log::warn!("screen: {e}");
+            break;
+        }
+        let c = Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+        std::thread::spawn(move || serve(c));
+    });
+    Ok(())
+}
+
+fn serve(c: Arc<OwnedFd>) {
+    while let Some((m, fds)) = Message::receive(&*c) {
+        let ok = match m.head.what {
+            what::ALLOCATE => {
+                let memory = allocate(&m.head);
+                let mut a = Message::new(what::HELLO);
+                a.head.n = memory.is_some() as u32;
+                let fds: Vec<RawFd> = memory.iter().map(|m| m.as_raw_fd()).collect();
+                a.send(&*c, &fds)
+            }
+            what::FREE => { screen().pictures.lock().unwrap().remove(&m.head.number); true }
+            what::DISPLAY => {
+                *screen().display.lock().unwrap() = Some(c.clone());
+                beat();
+                let size = *screen().size.lock().unwrap();
+                log::info!("HarmonyOS opens its screen: {}x{}", size.w, size.h);
+                Message { head: size, ..Default::default() }.send(&*c, &[])
+            }
+            what::SHOW => { show(&c, &m, fds); true }
+            what::POWER => { log::info!("HarmonyOS' screen: {}", if m.head.n == 0 { "on" } else { "off" }); true }
+            _ => true,
+        };
+        if !ok { break; }
+    }
+}
+
+/// The file behind Android's memory, in which the picture of `need` bytes lies from the start.
+fn file_of(b: &Buffer, need: u64) -> Option<BorrowedFd<'static>> {
+    type Get = unsafe extern "C" fn(Raw) -> *const NativeHandle;
+    static GET: OnceLock<Option<Get>> = OnceLock::new();
+    let get = (*GET.get_or_init(|| unsafe {
+        let l = libc::dlopen(c"libnativewindow.so".as_ptr(), libc::RTLD_NOW);
+        let f = if l.is_null() { l } else { libc::dlsym(l, c"AHardwareBuffer_getNativeHandle".as_ptr()) };
+        (!f.is_null()).then(|| std::mem::transmute::<Raw, Get>(f))
+    }))?;
+    unsafe {
+        let h = get(b.0);
+        if h.is_null() { return None; }
+        let fds = std::slice::from_raw_parts((*h).data.as_ptr(), (*h).fds.max(0) as usize);
+        // Some allocators put smaller files of their own before it.
+        fds.iter().copied().find(|f| libc::lseek(*f, 0, libc::SEEK_END) as u64 >= need && *f >= 0).map(|f| BorrowedFd::borrow_raw(f))
+    }
+}
+
+fn allocate(a: &Head) -> Option<OwnedFd> {
+    const NOTES: u64 = 8192;
+    let need = a.size.next_multiple_of(4096) + NOTES;
+    // Plain memory, that is never shown, is one row of bytes.
+    let (w, h, f, usage) = if a.w > 0 {
+        (a.stride / format::step(a.format), need.div_ceil(a.stride.max(1) as u64) as u32, format::android(a.format)?, 0x33 | 0x100 | 0x200 | 0x800)
+    } else { (a.size as u32, 1, 0x21, 0x33 | 1 << 24) };
+    let mut d = Description { w, h, layers: 1, format: f, usage, ..Default::default() };
+    let mut b: Raw = std::ptr::null_mut();
+    let e = unsafe { AHardwareBuffer_allocate(&d, &mut b) };
+    if e != 0 { log::warn!("no memory for a picture of {}x{}, format {}: {e}", a.w, a.h, a.format); return None; }
+    let b = Buffer(b);
+    unsafe { AHardwareBuffer_describe(b.0, &mut d); }
+    if a.w > 0 && d.stride * format::step(a.format) != a.stride { log::warn!("rows of {} points, {} wanted", d.stride, w); return None; }
+    let Some(file) = file_of(&b, if a.w > 0 { need } else { a.size }) else { log::warn!("Android's memory for pictures has no file to share"); return None };
+    let file = file.try_clone_to_owned().ok()?;
+    if a.w > 0 {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(file.as_raw_fd(), &mut st) } != 0 { return None; }
+        screen().pictures.lock().unwrap().insert(st.st_ino, Arc::new(b));
+    }
+    Some(file)
+}
+
+/// The app's window, or None while it has none or shows its own pages. `native`: an ANativeWindow.
+pub fn set_window(native: Option<Raw>) {
+    let s = screen();
+    let mut w = s.window.lock().unwrap();
+    *w = native.and_then(|native| unsafe {
+        let root = ASurfaceControl_createFromWindow(native, c"HarmonyOS".as_ptr());
+        if root.is_null() { log::warn!("no surface for HarmonyOS"); return None; }
+        ANativeWindow_acquire(native);
+        let layers = (0..LAYERS).map(|_| Arc::new(Surface(ASurfaceControl_create(root, c"HarmonyOS layer".as_ptr())))).collect();
+        let t = ASurfaceTransaction_create();
+        ASurfaceTransaction_setZOrder(t, root, 1);
+        ASurfaceTransaction_setVisibility(t, root, 1);
+        ASurfaceTransaction_apply(t);
+        ASurfaceTransaction_delete(t);
+        Some(Window { root: Surface(root), layers, shown: [const { None }; LAYERS], native })
+    });
+    if let Some(w) = w.as_mut() { let last = s.last.lock().unwrap().clone(); put(w, &last, vec![], None); }
+}
+
+struct Flight { display: Option<(Arc<OwnedFd>, u64)>, surfaces: Vec<Arc<Surface>>, _before: Vec<Arc<Buffer>> }
+
+fn shown(display: &OwnedFd, number: u64) { let mut m = Message::new(what::SHOWN); m.head.number = number; m.send(display, &[]); }
+
+/// Android has shown a picture: what it replaced is free, once the panel has let go of it.
+extern "C" fn complete(flight: Raw, stats: Raw) {
+    let f = unsafe { Box::from_raw(flight as *mut Flight) };
+    for s in &f.surfaces {
+        let fd = unsafe { ASurfaceTransactionStats_getPreviousReleaseFenceFd(stats, s.0) };
+        if fd >= 0 {
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            unsafe { libc::poll(&mut p, 1, 100); }
+        }
+    }
+    if let Some((d, n)) = &f.display { shown(d, *n); }
+}
+
+fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
+    let s = screen();
+    if s.count.fetch_add(1, Relaxed) == 0 { log::info!("the first picture of HarmonyOS: {} layers", m.head.n); }
+    let layers = &m.layers[..m.head.n as usize];
+    *s.last.lock().unwrap() = layers.to_vec();
+    let mut w = s.window.lock().unwrap();
+    match w.as_mut() {
+        Some(w) => put(w, layers, fds, Some((c.clone(), m.head.number))),
+        // Nobody looks.
+        None => { drop(w); std::thread::sleep(Duration::from_millis(15)); shown(c, m.head.number); }
+    }
+}
+
+fn put(w: &mut Window, layers: &[Layer], fds: Vec<OwnedFd>, display: Option<(Arc<OwnedFd>, u64)>) {
+    let pictures = screen().pictures.lock().unwrap();
+    let mut before = vec![];
+    unsafe {
+        let t = ASurfaceTransaction_create();
+        for (i, surface) in w.layers.iter().enumerate() {
+            let s = surface.0;
+            let l = layers.get(i);
+            let picture = l.and_then(|l| pictures.get(&l.memory)).cloned();
+            let Some(l) = l.filter(|l| (picture.is_some() || l.flags & 1 != 0) && l.to.w > 0 && l.to.h > 0) else {
+                if let Some(b) = w.shown[i].take() {
+                    ASurfaceTransaction_setVisibility(t, s, 0);
+                    ASurfaceTransaction_setBuffer(t, s, std::ptr::null_mut(), -1);
+                    before.push(b);
+                }
+                continue;
+            };
+            ASurfaceTransaction_setZOrder(t, s, i as i32 + 1);
+            ASurfaceTransaction_setVisibility(t, s, 1);
+            let area = |r: link::Rect| Area { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h };
+            match &picture {
+                Some(b) => {
+                    let fence = usize::try_from(l.fence).ok().and_then(|f| fds.get(f)).and_then(|f| f.as_fd().try_clone_to_owned().ok()).map_or(-1, |f| f.into_raw_fd());
+                    ASurfaceTransaction_setBuffer(t, s, b.0, fence);
+                    // Android's turns are bits: 4 is a quarter, 3 a half, 7 three quarters.
+                    ASurfaceTransaction_setGeometry(t, s, &area(l.from), &area(l.to), [0, 4, 3, 7][(l.flags >> 2 & 3) as usize]);
+                    ASurfaceTransaction_setBufferTransparency(t, s, if l.flags & 2 != 0 { 2 } else { 1 });
+                    ASurfaceTransaction_setBufferAlpha(t, s, l.alpha);
+                }
+                None => {
+                    let c = l.color.to_le_bytes().map(|c| c as f32 / 255.0);
+                    ASurfaceTransaction_setBuffer(t, s, std::ptr::null_mut(), -1);
+                    ASurfaceTransaction_setGeometry(t, s, &area(l.to), &area(l.to), 0);
+                    ASurfaceTransaction_setColor(t, s, c[0], c[1], c[2], l.alpha, 0);
+                }
+            }
+            before.extend(std::mem::replace(&mut w.shown[i], picture));
+        }
+        let flight = Box::new(Flight { display, surfaces: w.layers.clone(), _before: before });
+        ASurfaceTransaction_setOnComplete(t, Box::into_raw(flight).cast(), complete);
+        ASurfaceTransaction_apply(t);
+        ASurfaceTransaction_delete(t);
+    }
+}
+
+/// Tells HarmonyOS when the panel begins a picture, which is when it draws the next.
+fn beat() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    extern "C" fn on(at: i64, _: Raw) {
+        let d = screen().display.lock().unwrap().clone();
+        if let Some(d) = d {
+            let mut m = Message::new(what::BEAT);
+            m.head.number = at as u64;
+            if !m.send(&*d, &[]) { *screen().display.lock().unwrap() = None; }
+        }
+        unsafe { AChoreographer_postFrameCallback64(AChoreographer_getInstance(), on, std::ptr::null_mut()); }
+    }
+    ONCE.call_once(|| { std::thread::spawn(|| unsafe {
+        ALooper_prepare(0);
+        AChoreographer_postFrameCallback64(AChoreographer_getInstance(), on, std::ptr::null_mut());
+        loop { ALooper_pollOnce(-1, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()); }
+    }); });
+}

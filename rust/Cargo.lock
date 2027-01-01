@@ -723,6 +723,7 @@ dependencies = [
  "harmou",
  "jni 0.21.1",
  "libc",
+ "link",
  "log",
  "pollster",
  "wgpu",
@@ -927,6 +928,10 @@ dependencies = [
  "plain",
  "redox_syscall 0.9.5",
 ]
+
+[[package]]
+name = "link"
+version = "0.1.0"
 
 [[package]]
 name = "linux-raw-sys"

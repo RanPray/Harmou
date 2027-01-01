@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# What HarmonyOS' own programs do in Harker so far: harmony.sh HARKER ROOT [WITHOUT_ANDROID]. Only the shell has to work yet.
-# With rust/drivers' without_android the screen is written to ROOT/../seen-*.ppm. TRACE=1 starts a second time and writes down each call.
+# What HarmonyOS' own programs do in Harker so far: harmony.sh HARKER ROOT [WITHOUT_ANDROID MACHINE]. Only the shell has to work yet.
+# With rust/drivers' without_android and harmou's example machine the screen is written to ROOT/../seen-*.ppm. TRACE=1 starts a second time and writes down each call.
 set -uo pipefail
 harker=$(realpath "$1") root=$(realpath "$2")
 ls -l "$root"
@@ -15,19 +15,20 @@ printf '\n== init\n'; log="$root/../init.strace"
 # In a room of its own for processes, so that nothing of it stays behind.
 room() { sudo timeout -s KILL "$1" unshare --pid --fork --kill-child=KILL --mount-proc setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups env -i PATH=/usr/bin:/system/bin:/vendor/bin "${@:2}"; }
 cat > "$root/../run.sh" <<'S'
-cd "$2"; [[ -z "${3:-}" ]] || { "$3" "$2" "$2/../seen" 720 1600 320 > "$2/../screen.log" 2>&1 & sleep 1; }
+cd "$2"; [[ -z "${3:-}" ]] || { "$3" "$2" "$2/../seen" 720 1600 320 > "$2/../screen.log" 2>&1 & mkfifo "$2/../hands"; "$4" "$2/.." 720 1600 <> "$2/../hands" & sleep 2; }
 "$1" "$2" /system/bin/init init > /dev/null 2>&1 &
-sleep 75
-echo "-- what runs after 75 seconds"; ps -eo args --no-headers | sed "s#^harker [^ ]* ##" | grep -v '^ps \|^sed \|^sleep \|run.sh\|without_android' | cut -c1-110 | sort | uniq -c | sort -rn
+# Its log is read while it runs: it is gone with the last of it.
+for i in $(seq 7); do sleep 10; timeout 9 "$1" "$2" /system/bin/hilog hilog -x > "$2/../hilog.new" 2>/dev/null; [[ $(wc -l < "$2/../hilog.new") -lt 50 ]] || cat "$2/../hilog.new" >> "$2/../hilog.all"; done
+echo "-- what runs after 75 seconds"; ps -eo args --no-headers | sed "s#^harker [^ ]* ##" | grep -v '^ps \|^sed \|^sleep \|run.sh\|without_android\|examples/machine' | cut -c1-110 | sort | uniq -c | sort -rn
 echo "-- memory"; free -m | head -n 2
-timeout 15 "$1" "$2" /system/bin/hilog hilog -x > "$2/../hilog.txt" 2>&1; wc -l "$2/../hilog.txt"
+awk '!s[$0]++' "$2/../hilog.all" > "$2/../hilog.txt"; wc -l "$2/../hilog.txt"
 S
-room 110 bash "$root/../run.sh" "$harker" "$root" "${3:+$(realpath "$3")}" || true
+room 110 bash "$root/../run.sh" "$harker" "$root" "${3:+$(realpath "$3")}" "${4:+$(realpath "$4")}" || true
 echo "-- the screen"; head -n 60 "$root/../screen.log" 2>/dev/null | cut -c1-400
 short() { sed -E 's/<[0-9]>\[/\n[/g' "$root/../kmsg.log" | grep -av '^$\|Failed to change mode\|INFO\]\[init_service_manager\|Args size is wrong\|ServiceLaunch name' | cut -c1-260; }
 echo "-- how services ended"; short | grep -a 'Child process' | sed 's/.*Child process //; s/(pid [0-9]*)//' | sort | uniq -c | sort -rn | head -n 70
 echo "-- reached"; short | grep -ao 'key: bootevent[a-zA-Z._]*' | awk '!s[$0]++'
-echo "-- about the picture"; grep -aE '/(render_service|composer_host|allocator_host|bootanimation|appspawn|com\.ohos\.[a-z]+)[:/]|Harmou:' "$root/../hilog.txt" | grep -av HISYSEVENT | sed -E 's/^[0-9-]+ //' | cut -c1-220 | awk '{k=$0; gsub(/[0-9]+/,"",k)} !s[k]++' | head -n 260
+echo "-- about the picture"; grep -aE '/(render_service|composer_host|allocator_host|bootanimation|appspawn|com\.ohos\.[a-z]+)[:/]|Harmou:' "$root/../hilog.txt" | grep -av HISYSEVENT | sed -E 's/^[0-9-]+ //' | cut -c1-220 | awk '{k=$0; gsub(/[0-9]+/,"",k)} !s[k]++' | head -n 330
 echo "-- what is logged most as wrong"; grep -aE ' [EF] [A-Z0-9]+/' "$root/../hilog.txt" | grep -av HISYSEVENT | sed -E 's/^[0-9: .-]+ +[0-9]+ +[0-9]+ //; s/[0-9]{3,}/N/g' | cut -c1-200 | sort | uniq -c | sort -rn | head -n 170
 echo "-- crashes"; grep -aE ' F [A-Z0-9]+/|Fault|DfxFaultLogger' "$root/../hilog.txt" | cut -c1-230 | head -n 40; ls "$root/data/log/faultlog/temp" "$root/data/log/faultlog/faultlogger" 2>/dev/null | head -n 50
 for f in $(ls "$root"/data/log/faultlog/temp/cppcrash* 2>/dev/null | head -n 12); do echo "== $f"; grep -aE -A14 '^(Process name|Reason|Fault thread|LastFatal)' "$f" | cut -c1-190 | head -n 26; done
