@@ -34,6 +34,23 @@ fn serial(dir: &Path) -> io::Result<String> {
     Ok(s)
 }
 
+/// What the security chip in software (chip/) keeps its keys with. Made once: HarmonyOS' data cannot be read with others.
+/// shortcut: no certificates, so an app that asks for a proof of the device gets none; upgrade when one that matters does.
+fn secrets(root: &Path) -> io::Result<()> {
+    let dir = root.join("dev/msh_tee");
+    if dir.exists() { return Ok(()); }
+    let new = root.join("dev/msh_tee.new");
+    for part in ["huks", "user_auth", "pin_auth"] { fs::create_dir_all(new.join(part))?; }
+    let mut b = [0u8; 96];
+    File::open("/dev/urandom")?.read_exact(&mut b)?;
+    for (name, part) in [("huks/root", &b[..32]), ("huks/token", &b[32..]), ("user_auth/token", &b[32..])] {
+        let mut f = File::options().write(true).create(true).truncate(true).mode(0o600).open(new.join(name))?;
+        f.write_all(part)?;
+        f.sync_all()?;
+    }
+    fs::rename(new, dir)
+}
+
 /// An input device is a pipe (Harker answers the questions about it), with a description as the kernel gives one.
 fn device(root: &Path, n: u32, name: &str, what: &str) -> io::Result<File> {
     let own = root.join(format!("sys/devices/virtual/input/input{n}"));
@@ -61,6 +78,7 @@ pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
     // Sockets and parameters of the last start would be taken for living ones.
     for f in ["dev/unix", "dev/__parameters__", "dev/input", "sys/dev", "sys/devices/virtual/input", "sys/class/input"] { clear(&root.join(f))?; }
     for f in FOLDERS.split(' ') { fs::create_dir_all(root.join(f))?; }
+    secrets(root)?;
     // init waits five seconds for it otherwise.
     File::create(root.join("dev/console"))?;
 
@@ -151,7 +169,9 @@ mod tests {
         let m = Machine { w: 1080, h: 2400, zone: "Asia/Jakarta" };
         prepare(&dir, &m).unwrap();
         let first = fs::read_to_string(dir.join("cmdline")).unwrap();
+        let secret = fs::read(dir.join("root/dev/msh_tee/huks/token")).unwrap();
         let mut input = prepare(&dir, &m).unwrap();
+        assert!(secret.len() == 64 && secret == fs::read(dir.join("root/dev/msh_tee/user_auth/token")).unwrap());
         assert_eq!(first, fs::read_to_string(dir.join("cmdline")).unwrap());
         assert!(first.contains(" devmodel=ABC-AL10 ") && first.ends_with(" quiet\n"));
         assert_eq!(fs::read_to_string(dir.join("root/sys/class/input/event0/dev")).unwrap(), "13:64\n");
