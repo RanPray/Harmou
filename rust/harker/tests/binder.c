@@ -105,6 +105,9 @@ int main(void) {
         CHECK(clone(small, stack + sizeof stack, CLONE_NEWPID | CLONE_NEWNS | SIGCHLD, (void *)33) > 0 && wait(&st) > 0 && WEXITSTATUS(st) == 33);
         long child = syscall(SYS_clone, CLONE_NEWNET | CLONE_NEWPID | SIGCHLD, 0, 0, 0, 0); if (!child) _exit(34); CHECK(child > 0 && wait(&st) == child && WEXITSTATUS(st) == 34);
     }
+    { /* memory given up is empty again */
+        char *m = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); m[5] = 7; CHECK(!madvise(m, 8192, MADV_DONTNEED) && !m[5] && madvise((void *)1, 1, MADV_DONTNEED) == -1);
+    }
     { /* shared memory as HarmonyOS makes it */
         int m = open("/dev/ashmem", O_RDWR | O_CLOEXEC); struct stat st; CHECK(m >= 0 && !fstat(m, &st) && S_ISCHR(st.st_mode) && !ioctl(m, _IOW(0x77, 3, size_t), 8192) && ioctl(m, _IO(0x77, 4)) == 8192); close(m);
         m = open("/etc/name", O_RDONLY); unsigned f = 0; CHECK(!fstat(m, &st) && S_ISREG(st.st_mode) && !st.st_uid && !ioctl(m, 0x40806685, &st) && !ioctl(m, 0x80086601, &f) && f & 0x100000); close(m);

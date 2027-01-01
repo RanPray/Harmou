@@ -44,14 +44,15 @@ pub fn filter() -> i64 {
     const TRAP: u32 = 0x0003_0000;
     const AND: u16 = 0x54;
     const N: usize = OURS.len();
-    let mut f: [Step; N + 25 + LETTERS.len() + RIGHTS.len()] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
+    let mut f: [Step; N + 29 + LETTERS.len() + RIGHTS.len()] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
     let mut at = 0;
     let mut step = |code: u16, value: u32, to: usize| { f[at] = Step { code, yes: if to > 0 { (to - at - 1) as u8 } else { 0 }, no: 0, value }; at += 1; };
     // Where the parts begin: these are looked at further, and this finds out where a call comes from.
-    const IOCTLS: usize = N + 6;
+    const IOCTLS: usize = N + 7;
     const MAPS: usize = IOCTLS + 3 + LETTERS.len();
     const ASKS: usize = MAPS + 3;
-    const CLONES: usize = ASKS + 2 + RIGHTS.len();
+    const ADVICE: usize = ASKS + 2 + RIGHTS.len();
+    const CLONES: usize = ADVICE + 3;
     const ORIGIN: usize = CLONES + 3;
     step(LOAD, 0, 0);
     for n in OURS { step(EQUAL, n as u32, ORIGIN); }
@@ -59,6 +60,7 @@ pub fn filter() -> i64 {
     step(EQUAL, MMAP as u32, MAPS);
     step(EQUAL, PRCTL as u32, ASKS);
     step(EQUAL, CLONE as u32, CLONES);
+    step(EQUAL, MADVISE as u32, ADVICE);
     step(ANSWER, ALLOW, 0);
     // Only some letters, so that the GPU's requests cost nothing.
     step(LOAD, 24, 0);
@@ -71,6 +73,10 @@ pub fn filter() -> i64 {
     step(ANSWER, ALLOW, 0);
     step(LOAD, 16, 0);
     for what in RIGHTS { step(EQUAL, what as u32, ORIGIN); }
+    step(ANSWER, ALLOW, 0);
+    // Only MADV_DONTNEED, see `give_up`.
+    step(LOAD, 32, 0);
+    step(EQUAL, 4, ORIGIN);
     step(ANSWER, ALLOW, 0);
     // Only where the child is to have rooms of its own.
     step(LOAD, 16, 0);
@@ -98,7 +104,21 @@ struct Action { handler: u64, flags: u64, restorer: u64, mask: u64 }
 #[repr(C)]
 struct Context { flags: u64, link: u64, stack: [u64; 3], mask: u64, _rest: [u8; 120], _pad: u64, fault: u64, x: [u64; 31], sp: u64, pc: u64, state: u64 }
 
+/// "mov x8, #233; svc #0; ret" on a page that belongs to no file. Android kernels from before autumn 2025 that pretend larger
+/// pages look up which file MADV_DONTNEED for the end of a library is called from, in room for 64 letters: a longer path, as
+/// Harker's own is, and the whole phone starts anew. Found by Droidmony (runtime/sys.cc, AGPL-3.0).
+#[repr(C, align(16384))]
+struct Page([u32; 4096]);
+static mut NOWHERE: Page = Page([0; 4096]);
+
 pub fn answer_signals() {
+    unsafe {
+        let page = &raw mut NOWHERE.0;
+        for (i, word) in [0xd280_1d28u32, 0xd400_0001, 0xd65f_03c0].into_iter().enumerate() { (page as *mut u32).add(i).write_volatile(word); }
+        core::arch::asm!("dc cvau, {0}", "dsb ish", "ic ivau, {0}", "dsb ish", "isb", in(reg) page);
+        let e = call(MPROTECT, [page as u64, 16384, 5, 0, 0, 0]);
+        if e != 0 { die(b"harker: no page of its own", e); }
+    }
     extern "C" { fn back(); }
     // With details, again while one is handled, and calls it broke off go on. Not on the program's signal stack: that has
     // room for the program's own handlers, and overflowed when one of them came while a call was answered.
@@ -106,6 +126,11 @@ pub fn answer_signals() {
     let e = call(SIGACTION, [SIGSYS, &a as *const _ as u64, 0, 8, 0, 0]);
     if e != 0 { die(b"harker: no signals", e); }
     call(SIGPROCMASK, [1, &SIGSYS_BIT as *const _ as u64, 0, 8, 0, 0]);
+}
+
+unsafe fn give_up(at: u64, len: u64) -> i64 {
+    let f: extern "C" fn(u64, u64, u64) -> i64 = core::mem::transmute(&raw const NOWHERE);
+    f(at, len, 4)
 }
 
 unsafe extern "C" fn on_call(_: i32, info: *const i32, c: &mut Context) {
@@ -127,7 +152,7 @@ unsafe extern "C" fn on_call(_: i32, info: *const i32, c: &mut Context) {
         return;
     }
     let a = [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]];
-    c.x[0] = if c.x[8] == SIGPROCMASK { mask(&mut c.mask, a) } else { answer(c.x[8], a) } as u64;
+    c.x[0] = if c.x[8] == SIGPROCMASK { mask(&mut c.mask, a) } else if c.x[8] == MADVISE { give_up(a[0], a[1]) } else { answer(c.x[8], a) } as u64;
 }
 
 /// The mask that holds after this signal is the one in its frame. SIGSYS stays out of it: blocked, it would end the process.
