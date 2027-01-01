@@ -3,6 +3,7 @@ use crate::{android, harker, screen, News};
 use harmou::machine::{self, Input, Machine};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -50,7 +51,8 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
     let mut init = harker().ok_or(io::ErrorKind::NotFound)?
         .arg(&root).args(["/system/bin/init", "init"])
         .env_clear().env("PATH", "/system/bin:/vendor/bin")
-        .current_dir(&root)
+        // A group of its own: what it sends to its group must not reach the app.
+        .current_dir(&root).process_group(0)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(File::create(log)?).spawn()?;
     let (mut read, mut left, mut shown) = (0, String::new(), false);
     let end = loop {

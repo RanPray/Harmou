@@ -44,7 +44,7 @@ pub fn filter() -> i64 {
     const TRAP: u32 = 0x0003_0000;
     const AND: u16 = 0x54;
     const N: usize = OURS.len();
-    let mut f: [Step; N + 29 + LETTERS.len() + RIGHTS.len()] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
+    let mut f: [Step; N + 30 + LETTERS.len() + RIGHTS.len()] = core::array::from_fn(|_| Step { code: ANSWER, yes: 0, no: 0, value: ALLOW });
     let mut at = 0;
     let mut step = |code: u16, value: u32, to: usize| { f[at] = Step { code, yes: if to > 0 { (to - at - 1) as u8 } else { 0 }, no: 0, value }; at += 1; };
     // Where the parts begin: these are looked at further, and this finds out where a call comes from.
@@ -52,7 +52,7 @@ pub fn filter() -> i64 {
     const MAPS: usize = IOCTLS + 3 + LETTERS.len();
     const ASKS: usize = MAPS + 3;
     const ADVICE: usize = ASKS + 2 + RIGHTS.len();
-    const CLONES: usize = ADVICE + 3;
+    const CLONES: usize = ADVICE + 4;
     const ORIGIN: usize = CLONES + 3;
     step(LOAD, 0, 0);
     for n in OURS { step(EQUAL, n as u32, ORIGIN); }
@@ -74,9 +74,10 @@ pub fn filter() -> i64 {
     step(LOAD, 16, 0);
     for what in RIGHTS { step(EQUAL, what as u32, ORIGIN); }
     step(ANSWER, ALLOW, 0);
-    // Only MADV_DONTNEED, see `give_up`.
+    // Only MADV_DONTNEED and the same for locked memory, see `NOWHERE`.
     step(LOAD, 32, 0);
     step(EQUAL, 4, ORIGIN);
+    step(EQUAL, 24, ORIGIN);
     step(ANSWER, ALLOW, 0);
     // Only where the child is to have rooms of its own.
     step(LOAD, 16, 0);
@@ -128,9 +129,9 @@ pub fn answer_signals() {
     call(SIGPROCMASK, [1, &SIGSYS_BIT as *const _ as u64, 0, 8, 0, 0]);
 }
 
-unsafe fn give_up(at: u64, len: u64) -> i64 {
+unsafe fn give_up(at: u64, len: u64, how: u64) -> i64 {
     let f: extern "C" fn(u64, u64, u64) -> i64 = core::mem::transmute(&raw const NOWHERE);
-    f(at, len, 4)
+    f(at, len, how)
 }
 
 unsafe extern "C" fn on_call(_: i32, info: *const i32, c: &mut Context) {
@@ -152,7 +153,7 @@ unsafe extern "C" fn on_call(_: i32, info: *const i32, c: &mut Context) {
         return;
     }
     let a = [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]];
-    c.x[0] = if c.x[8] == SIGPROCMASK { mask(&mut c.mask, a) } else if c.x[8] == MADVISE { give_up(a[0], a[1]) } else { answer(c.x[8], a) } as u64;
+    c.x[0] = if c.x[8] == SIGPROCMASK { mask(&mut c.mask, a) } else if c.x[8] == MADVISE { give_up(a[0], a[1], a[2]) } else { answer(c.x[8], a) } as u64;
 }
 
 /// The mask that holds after this signal is the one in its frame. SIGSYS stays out of it: blocked, it would end the process.
@@ -212,6 +213,8 @@ fn named(dir: u64, path: &[u8], last: bool, out: &mut Buf, rest: &mut Buf) -> Re
         base.set_len(n as usize);
         if mounted::back(base.get(), rest)? { base.cut(0); base.add(rest.get()).map_err(|e| -(e as i64))?; }
     }
+    // appspawn stands in there and asks for "system/framework/...", which is not in it.
+    if path.starts_with(b"system/") && base.get().strip_prefix(root) == Some(b"/mnt/sandbox/chipset") { base.cut(root.len()); base.add(b"/").map_err(|e| -(e as i64))?; }
     resolve(root, base.get(), path, last, out, rest, &mut link).map_err(|e| -(e as i64))?;
     // Number 1 has another number for Android.
     if let Some(more) = out.get().strip_prefix(b"/proc/1").filter(|m| m.is_empty() || m[0] == b'/') {
@@ -329,6 +332,8 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         7 | 10 => if given(a[1])?.starts_with(b"security.") { label(n, a[0], a) } else { call(n, a) },
         // The C library keeps what set_tid_address answers as the process' number.
         GETPID | GETPPID | SET_TID_ADDRESS => shared::seen(call(n, a)),
+        // To all that it may reach: Android's app would be among them.
+        KILL if a[0] as i32 == -1 => 0,
         KILL | 130 => call(n, [shared::real(a[0] as i32 as i64) as u64, a[1], 0, 0, 0, 0]),
         TGKILL => call(n, [shared::real(a[0] as i32 as i64) as u64, shared::real(a[1] as i32 as i64) as u64, a[2], 0, 0, 0]),
         IOCTL => binder::ioctl(a[0], a[1] as u32, a[2]).or_else(|| stand_in::ioctl(a[0], a[1] as u32, a[2])).unwrap_or_else(|| call(n, a)),
