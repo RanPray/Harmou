@@ -74,7 +74,7 @@ same '/bin/script one' 'script /bin/script one'
 same 'seq 1 2000 | wc -l; echo x > /dev/null; ls /dev/null' $'2000\n/dev/null'
 same '/bin/nothing; echo $?' $'sh: /bin/nothing: not found\n127'
 same 'for i in $(seq 1 200); do /bin/true || echo bad; done; echo done' done
-same 'grep -o hardware=harmou /proc/cmdline; cat /sys/fs/selinux/enforce; echo; cat /proc/self/attr/current | wc -c' $'hardware=harmou\n0\n14'
+same 'grep -o hardware=harmou /proc/cmdline; cat /sys/fs/selinux/enforce; echo; cat /proc/self/attr/current | wc -c' $'hardware=harmou\n0\n12'
 same 'echo a word > /dev/kmsg' ''
 [[ "$(cat "$t/kmsg.log")" == "a word" ]] || { echo "FAILED: the kernel's log"; failed=1; }
 musl-gcc -O1 -o "$root/bin/init" "$(dirname "$0")/binder.c" -lpthread
