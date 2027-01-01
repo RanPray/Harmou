@@ -209,12 +209,16 @@ impl App {
     fn show_harmony(&mut self, on: bool) {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let native = self.screen.as_ref().and_then(|s| match s.window.window_handle().ok()?.as_raw() { RawWindowHandle::AndroidNdk(h) => Some(h.a_native_window.as_ptr()), _ => None });
-        self.live = on;
+        self.live = screen::set_window(native.filter(|_| on));
+        if on && !self.live { log::warn!("HarmonyOS could not attach to the Android window"); }
+        let on = self.live;
         self.fingers = [None; 10];
-        screen::set_window(native.filter(|_| on));
         let (add, remove) = if on { (WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty()) } else { (WindowManagerFlags::empty(), WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON) };
         self.activity.set_window_flags(add, remove);
         android::show_bars(!on);
+        if !on {
+            if let Some(size) = self.screen.as_ref().map(|s| s.window.inner_size()) { self.resize(size.width, size.height); }
+        }
     }
 
     fn finger(&mut self, id: u64, phase: TouchPhase, x: i32, y: i32) {
@@ -285,13 +289,16 @@ impl App {
     fn resize(&mut self, w: u32, h: u32) {
         let (Some(s), Some(r)) = (&mut self.screen, &self.renderer) else { return };
         (s.config.width, s.config.height) = (w.max(1), h.max(1));
-        s.surface.configure(&r.device, &s.config);
+        // Reconfiguring the UI swapchain disconnects its native buffer queue.
+        // Keep it attached while the guest's SurfaceControl children are on screen.
+        if !self.live { s.surface.configure(&r.device, &s.config); }
         let k = s.window.scale_factor() as f32;
         (self.ui.w, self.ui.h) = (w as f32 / k, h as f32 / k);
         self.bars = 0;
     }
 
     fn draw(&mut self) {
+        if self.live { return; }
         let scale = self.scale();
         let (Some(s), Some(r)) = (&self.screen, &mut self.renderer) else { return };
         let frame = match s.surface.get_current_texture() {
@@ -432,6 +439,17 @@ impl ApplicationHandler<News> for App {
                     moving = true;
                 }
                 self.draw();
+                #[cfg(feature = "emulator")]
+                if android::compositor_test_requested() && !self.live {
+                    if let Some(size) = self.screen.as_ref().map(|s| s.window.inner_size()) {
+                        self.show_harmony(true);
+                        match screen::test_pattern(size.width, size.height) {
+                            Ok(()) => log::info!("compositor test submitted"),
+                            Err(e) => log::error!("compositor test failed: {e}"),
+                        }
+                    }
+                    return;
+                }
                 if moving { self.redraw(); }
                 return;
             }

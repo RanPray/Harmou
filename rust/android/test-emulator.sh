@@ -54,3 +54,24 @@ adb shell cmd locale set-app-locales "$app" --locales ar || true
 shot 12-arabic 3
 adb logcat -d > "$out/logcat.txt"
 if grep -A3 -E "FATAL EXCEPTION|Fatal signal" "$out/logcat.txt" | grep -q "$app"; then exit 1; fi
+# Test the real Android compositor, including replacing the previous hardware buffer.
+adb shell am force-stop "$app"
+adb shell am start -W -n "$app/.HarmouActivity" --ez harmou_compositor_test true
+wait_for "compositor test submitted"
+shot 13-compositor 2
+image="$out/13-compositor.png"
+read -r pixels_w pixels_h < <(identify -format '%w %h\n' "$image")
+for corner in 0 1 2 3; do
+    x=$((pixels_w * (1 + 2 * (corner % 2)) / 4))
+    y=$((pixels_h * (1 + 2 * (corner / 2)) / 4))
+    # Read a 1 px RGB sample from each quadrant; allow compositor color conversion.
+    channels=$(convert "$image" -crop "1x1+$x+$y" +repage -alpha off -depth 8 rgb:- | od -An -tu1)
+    read -r r g b <<< "$channels"
+    case "$corner" in
+        0) (( r > 170 && g < 110 && b < 110 )) || end "red quadrant missing: $channels" ;;
+        1) (( r < 110 && g > 150 && b < 110 )) || end "green quadrant missing: $channels" ;;
+        2) (( r < 110 && g < 110 && b > 170 )) || end "blue quadrant missing: $channels" ;;
+        3) (( r > 170 && g > 150 && b < 110 )) || end "yellow quadrant missing: $channels" ;;
+    esac
+done
+echo "Android compositor: all four quadrants visible"

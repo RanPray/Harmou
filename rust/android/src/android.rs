@@ -348,3 +348,12 @@ pub fn cancel_download(id: i64) {
         env.call_method(m, "remove", "([J)I", &[(&ids).into()])?.i()
     });
 }
+
+#[cfg(feature = "emulator")]
+pub fn compositor_test_requested() -> bool {
+    with(|env, activity| {
+        let intent = env.call_method(activity, "getIntent", "()Landroid/content/Intent;", &[])?.l()?;
+        let key = env.new_string("harmou_compositor_test")?;
+        env.call_method(intent, "getBooleanExtra", "(Ljava/lang/String;Z)Z", &[(&key).into(), false.into()])?.z()
+    }).unwrap_or(false)
+}

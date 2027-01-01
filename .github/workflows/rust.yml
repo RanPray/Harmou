@@ -157,8 +157,17 @@ jobs:
           restore-keys: native-
       - name: HarmonyOS' side of the drivers
         run: |
-          mkdir "$RUNNER_TEMP/lay"; if [ -d build/native ]; then cp -a build/native/. "$RUNNER_TEMP/lay/"; else echo "::warning::no graphics drivers in this APK"; fi
-          bash rust/drivers/build.sh "$RUNNER_TEMP/lay"; du -sh "$RUNNER_TEMP/lay"; echo "HARMOU_LAY=$RUNNER_TEMP/lay" >> "$GITHUB_ENV"
+          lay="$RUNNER_TEMP/lay"
+          mkdir "$lay"
+          cp -a build/native/. "$lay/"
+          bash rust/drivers/build.sh "$lay"
+          for lib in vulkan.msh.so vulkan.tu.so vulkan.mali.so libEGL_impl.so indirect/libdisplay_buffer_vdi_impl.z.so; do
+            test -s "$lay/vendor/lib64/passthrough/$lib" || { echo "::error::Missing GPU component: $lib"; exit 1; }
+          done
+          test -s "$lay/vendor/lib64/libdisplay_composer_vdi_impl.z.so"
+          test -s "$lay/vendor/etc/vulkan/icd.d/vulkan_driver_v200.json"
+          du -sh "$lay"
+          echo "HARMOU_LAY=$lay" >> "$GITHUB_ENV"
       - name: Build the unsigned ARM64 APK
         run: |
           sdk="${RUNNER_TEMP}/harmou-sdk"

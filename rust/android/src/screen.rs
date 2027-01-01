@@ -65,7 +65,7 @@ unsafe impl Send for Surface {}
 unsafe impl Sync for Surface {}
 impl Drop for Surface { fn drop(&mut self) { unsafe { ASurfaceControl_release(self.0) } } }
 
-struct Window { root: Surface, layers: Vec<Arc<Surface>>, shown: [Option<Arc<Buffer>>; LAYERS], native: Raw }
+struct Window { root: Surface, layers: Vec<Arc<Surface>>, shown: [Option<Arc<Buffer>>; LAYERS], visible: [bool; LAYERS], native: Raw }
 unsafe impl Send for Window {}
 impl Drop for Window {
     fn drop(&mut self) {
@@ -88,6 +88,7 @@ struct Screen {
     size: Mutex<Head>,
     display: Mutex<Option<Arc<OwnedFd>>>,
     count: AtomicU64,
+    received: AtomicU64,
 }
 static SCREEN: OnceLock<Screen> = OnceLock::new();
 fn screen() -> &'static Screen { SCREEN.get_or_init(Screen::default) }
@@ -99,6 +100,8 @@ pub fn count() -> u64 { screen().count.load(Relaxed) }
 pub fn open(root: &Path, w: i32, h: i32, hz: i32, dpi: i32) -> std::io::Result<()> {
     *screen().size.lock().unwrap() = Head { what: what::HELLO, n: 1, w, h, hz, dpi, ..Default::default() };
     screen().count.store(0, Relaxed);
+    screen().received.store(0, Relaxed);
+    screen().last.lock().unwrap().clear();
     let path = root.join(&SOCKET[1..]);
     std::fs::create_dir_all(path.parent().unwrap())?;
     let _ = std::fs::remove_file(&path);
@@ -198,22 +201,34 @@ fn allocate(a: &Head) -> Option<OwnedFd> {
 }
 
 /// The app's window, or None while it has none or shows its own pages. `native`: an ANativeWindow.
-pub fn set_window(native: Option<Raw>) {
+pub fn set_window(native: Option<Raw>) -> bool {
     let s = screen();
     let mut w = s.window.lock().unwrap();
+    if native.is_some_and(|native| w.as_ref().is_some_and(|w| w.native == native)) { return true; }
     *w = native.and_then(|native| unsafe {
         let root = ASurfaceControl_createFromWindow(native, c"HarmonyOS".as_ptr());
         if root.is_null() { log::warn!("no surface for HarmonyOS"); return None; }
         ANativeWindow_acquire(native);
-        let layers = (0..LAYERS).map(|_| Arc::new(Surface(ASurfaceControl_create(root, c"HarmonyOS layer".as_ptr())))).collect();
+        let root = Surface(root);
+        let mut layers = Vec::with_capacity(LAYERS);
+        for _ in 0..LAYERS {
+            let layer = ASurfaceControl_create(root.0, c"HarmonyOS layer".as_ptr());
+            if layer.is_null() {
+                ANativeWindow_release(native);
+                log::warn!("Android could not create a HarmonyOS layer");
+                return None;
+            }
+            layers.push(Arc::new(Surface(layer)));
+        }
         let t = ASurfaceTransaction_create();
-        ASurfaceTransaction_setZOrder(t, root, 1);
-        ASurfaceTransaction_setVisibility(t, root, 1);
+        ASurfaceTransaction_setZOrder(t, root.0, 1);
+        ASurfaceTransaction_setVisibility(t, root.0, 1);
         ASurfaceTransaction_apply(t);
         ASurfaceTransaction_delete(t);
-        Some(Window { root: Surface(root), layers, shown: [const { None }; LAYERS], native })
+        Some(Window { root, layers, shown: [const { None }; LAYERS], visible: [false; LAYERS], native })
     });
-    if let Some(w) = w.as_mut() { let last = s.last.lock().unwrap().clone(); put(w, &last, vec![], None); }
+    if let Some(w) = w.as_mut() { let last = s.last.lock().unwrap().clone(); if !last.is_empty() { put(w, &last, vec![], None); } }
+    w.is_some()
 }
 
 struct Flight {
@@ -258,8 +273,19 @@ fn release_fences(stats: Raw, before: &[(Arc<Surface>, Arc<Buffer>)]) -> Vec<Own
 
 fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
     let s = screen();
-    if s.count.fetch_add(1, Relaxed) == 0 { log::info!("the first picture of HarmonyOS: {} layers", m.head.n); }
     let layers = &m.layers[..m.head.n as usize];
+    let buffers = {
+        let pictures = s.pictures.lock().unwrap();
+        layers.iter().filter(|l| l.to.w > 0 && l.to.h > 0 && pictures.contains_key(&l.memory)).count()
+    };
+    let received = s.received.fetch_add(1, Relaxed);
+    if received < 3 {
+        log::info!("HarmonyOS frame {}: {} layers, {buffers} Android buffers", m.head.number, layers.len());
+        for l in layers { log::info!("frame layer: memory={}, format={}, src={:?}, dst={:?}, flags={:#x}", l.memory, l.format, l.from, l.to, l.flags); }
+    }
+    if buffers != 0 && s.count.fetch_add(1, Relaxed) == 0 {
+        log::info!("the first picture of HarmonyOS with an Android buffer");
+    }
     *s.last.lock().unwrap() = layers.to_vec();
     let mut w = s.window.lock().unwrap();
     match w.as_mut() {
@@ -279,18 +305,20 @@ fn put(w: &mut Window, layers: &[Layer], fds: Vec<OwnedFd>, display: Option<(Arc
             let l = layers.get(i);
             let picture = l.and_then(|l| pictures.get(&l.memory)).cloned();
             let Some(l) = l.filter(|l| (picture.is_some() || l.flags & 1 != 0) && l.to.w > 0 && l.to.h > 0) else {
-                if let Some(b) = w.shown[i].take() {
+                if std::mem::replace(&mut w.visible[i], false) {
                     ASurfaceTransaction_setVisibility(t, s, 0);
                     ASurfaceTransaction_setBuffer(t, s, std::ptr::null_mut(), -1);
-                    before.push((Arc::clone(surface), b));
                 }
+                if let Some(b) = w.shown[i].take() { before.push((Arc::clone(surface), b)); }
                 continue;
             };
             ASurfaceTransaction_setZOrder(t, s, i as i32 + 1);
             ASurfaceTransaction_setVisibility(t, s, 1);
+            w.visible[i] = true;
             let area = |r: link::Rect| Area { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h };
             match &picture {
                 Some(b) => {
+                    if w.shown[i].is_none() { ASurfaceTransaction_setColor(t, s, 0.0, 0.0, 0.0, 0.0, 0); }
                     let fence = usize::try_from(l.fence).ok().and_then(|f| fds.get(f)).and_then(|f| f.as_fd().try_clone_to_owned().ok()).map_or(-1, |f| f.into_raw_fd());
                     ASurfaceTransaction_setBuffer(t, s, b.0, fence);
                     // Android's turns are bits: 4 is a quarter, 3 a half, 7 three quarters.
@@ -301,7 +329,9 @@ fn put(w: &mut Window, layers: &[Layer], fds: Vec<OwnedFd>, display: Option<(Arc
                 None => {
                     let c = l.color.to_le_bytes().map(|c| c as f32 / 255.0);
                     ASurfaceTransaction_setBuffer(t, s, std::ptr::null_mut(), -1);
-                    ASurfaceTransaction_setGeometry(t, s, &area(l.to), &area(l.to), 0);
+                    let bounds = Area { left: 0, top: 0, right: l.to.w, bottom: l.to.h };
+                    ASurfaceTransaction_setGeometry(t, s, &bounds, &area(l.to), 0);
+                    ASurfaceTransaction_setBufferAlpha(t, s, 1.0);
                     ASurfaceTransaction_setColor(t, s, c[0], c[1], c[2], l.alpha, 0);
                 }
             }
@@ -333,4 +363,43 @@ fn beat() {
         AChoreographer_postFrameCallback64(AChoreographer_getInstance(), on, std::ptr::null_mut());
         loop { ALooper_pollOnce(-1, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()); }
     }); });
+}
+
+/// Exercise the same SurfaceControl pipe in Android CI without a physical GPU or guest firmware.
+#[cfg(feature = "emulator")]
+pub fn test_pattern(width: u32, height: u32) -> std::io::Result<()> {
+    #[link(name = "nativewindow")]
+    extern "C" {
+        fn AHardwareBuffer_lock(b: Raw, usage: u64, fence: c_int, rect: *const Area, data: *mut Raw) -> c_int;
+        fn AHardwareBuffer_unlock(b: Raw, fence: *mut c_int) -> c_int;
+    }
+    let mut w = screen().window.lock().unwrap();
+    let w = w.as_mut().ok_or_else(|| std::io::Error::other("no compositor window"))?;
+    let bounds = link::Rect { x: 0, y: 0, w: width as i32, h: height as i32 };
+    for (id, colors) in [(1, [0x202020ffu32; 4]), (2, [0xff2020ff, 0x20e020ff, 0x2020ffff, 0xffe020ff])] {
+        let mut d = Description { w: width, h: height, layers: 1, format: 1, usage: 0x30 | 0x100 | 0x800, ..Default::default() };
+        let mut raw = std::ptr::null_mut();
+        let mut bits = std::ptr::null_mut();
+        let check = |status| if status == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(-status)) };
+        unsafe { check(AHardwareBuffer_allocate(&d, &mut raw))?; }
+        let buffer = Arc::new(Buffer(raw));
+        let mut fence = -1;
+        unsafe {
+            AHardwareBuffer_describe(raw, &mut d);
+            check(AHardwareBuffer_lock(raw, 0x30, -1, std::ptr::null(), &mut bits))?;
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let q = (x >= width as usize / 2) as usize + 2 * (y >= height as usize / 2) as usize;
+                    bits.cast::<u32>().add(y * d.stride as usize + x).write(u32::from_ne_bytes(colors[q].to_be_bytes()));
+                }
+            }
+            check(AHardwareBuffer_unlock(raw, &mut fence))?;
+        }
+        let fences: Vec<OwnedFd> = (fence >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fence) }).into_iter().collect();
+        screen().pictures.lock().unwrap().insert(id, buffer);
+        put(w, &[Layer { memory: id, to: bounds, from: bounds, alpha: 1.0, flags: 2, fence: if fences.is_empty() { -1 } else { 0 }, ..Default::default() }], fences, None);
+        screen().pictures.lock().unwrap().remove(&id);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    Ok(())
 }
