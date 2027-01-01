@@ -53,11 +53,13 @@ jobs:
       - name: Load the package
         run: |
           url=$(sed -n 's/^pub const URL: &str = "\(.*\)";/\1/p' rust/src/firmware.rs)
-          # Some of the server's machines stall; another try goes on where the last one stopped.
-          for i in $(seq 30); do
-            if curl -fsSL --connect-timeout 20 --speed-limit 10000000 --speed-time 15 -C - -o "$RUNNER_TEMP/firmware.zip" "$url"; then break; fi
-            ls -l "$RUNNER_TEMP/firmware.zip" || true; (( i < 30 ))
-          done
+          size=$(sed -n 's/^pub const SIZE: u64 = \([0-9_]*\);/\1/p' rust/src/firmware.rs | tr -d _)
+          # One connection gives 6 MB a second on some days, which is 20 minutes.
+          parts=8 each=$((size / 8 + 1)) out="$RUNNER_TEMP/firmware.zip"
+          part() { for _ in 1 2 3; do curl -fsSL -r "$1-$(($1 + each - 1))" "$url" | dd of="$out" bs=1M iflag=fullblock oflag=seek_bytes seek="$1" conv=notrunc status=none && return; done; return 1; }
+          jobs=(); for i in $(seq 0 $((parts - 1))); do part $((i * each)) & jobs+=($!); done
+          for j in "${jobs[@]}"; do wait "$j"; done
+          [[ "$(stat -c %s "$out")" == "$size" ]]
           ls -l "$RUNNER_TEMP/firmware.zip"
       - run: time rust/target/release/examples/install "$RUNNER_TEMP/firmware.zip" "$RUNNER_TEMP/harmony" && df -h .
       - run: bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root"
