@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+case "${1:-}" in
+    ""|--unsigned) ;;
+    *) printf "Usage: %s [--unsigned]\n" "$0" >&2; exit 2 ;;
+esac
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 sdk=${ANDROID_HOME:?`ANDROID_HOME` must point to the Android SDK}
 ndk=${ANDROID_NDK_HOME:-$(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)}
@@ -8,7 +12,7 @@ platform=$(find "$sdk/platforms" -name android.jar | sort -V | tail -1)
 host_tag=linux-x86_64
 if [[ $(uname -s) == Darwin ]]; then host_tag=darwin-x86_64; fi
 linker="$ndk/toolchains/llvm/prebuilt/$host_tag/bin/aarch64-linux-android31-clang"
-[[ -x "$linker" && -x "$tools/aapt2" && -x "$tools/apksigner" && -f "$platform" ]]
+[[ -x "$linker" && -x "$tools/aapt2" && -f "$platform" ]]
 
 out="$root/build/rust-android"
 mkdir -p "$out/lib/arm64-v8a"
@@ -23,12 +27,6 @@ android="$root/rust/android"
 (cd "$out" && zip -q unsigned.apk lib/arm64-v8a/libharmou_android.so)
 "$tools/zipalign" -f -P 16 4 "$out/unsigned.apk" "$out/aligned.apk"
 
-signing_key="$out/preview.jks"
-if [[ ! -f "$signing_key" ]]; then
-    keytool -genkeypair -keystore "$signing_key" -storepass android -keypass android \
-        -alias harmou-preview -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Harmou Preview'
+if [[ ${1:-} != --unsigned ]]; then
+    bash "$android/sign-apk.sh"
 fi
-apk="$out/harmou-0.1-arm64-rust-preview-r3.apk"
-"$tools/apksigner" sign --ks "$signing_key" --ks-pass pass:android --key-pass pass:android --out "$apk" "$out/aligned.apk"
-"$tools/apksigner" verify --verbose "$apk"
-"$tools/aapt2" dump badging "$apk"

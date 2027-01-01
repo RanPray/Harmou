@@ -15,13 +15,21 @@ jobs:
           persist-credentials: false
       - run: cargo check --workspace --manifest-path rust/Cargo.toml
   android:
+    if: github.ref == 'refs/heads/harmou'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Require the stable signing credentials
+        env:
+          HARMOU_SIGNING_KEY_B64: ${{ secrets.HARMOU_SIGNING_KEY_B64 }}
+          HARMOU_SIGNING_PASSWORD: ${{ secrets.HARMOU_SIGNING_PASSWORD }}
+        run: |
+          : "${HARMOU_SIGNING_KEY_B64:?Missing stable Harmou keystore secret}"
+          : "${HARMOU_SIGNING_PASSWORD:?Missing Harmou signing password secret}"
       - run: rustup target add aarch64-linux-android
-      - name: Build and verify the ARM64 APK
+      - name: Build the unsigned ARM64 APK
         run: |
           sdk="${RUNNER_TEMP}/harmou-sdk"
           mkdir -p "$sdk"/{platforms,build-tools,ndk}
@@ -38,9 +46,25 @@ jobs:
           wait "$platform"
           wait "$tools"
           wait "$ndk"
-          ANDROID_HOME="$sdk" ANDROID_NDK_HOME="$sdk/ndk/android-ndk-r29" bash rust/android/build-apk.sh
+          ANDROID_HOME="$sdk" ANDROID_NDK_HOME="$sdk/ndk/android-ndk-r29" bash rust/android/build-apk.sh --unsigned
+      - name: Sign with the persistent Harmou key
+        env:
+          HARMOU_SIGNING_KEY_B64: ${{ secrets.HARMOU_SIGNING_KEY_B64 }}
+          HARMOU_SIGNING_PASSWORD: ${{ secrets.HARMOU_SIGNING_PASSWORD }}
+        run: |
+          : "${HARMOU_SIGNING_KEY_B64:?Configure the persistent Harmou keystore secret}"
+          : "${HARMOU_SIGNING_PASSWORD:?Configure the Harmou signing password secret}"
+          umask 077
+          signing=$(mktemp -d "${RUNNER_TEMP}/harmou-sign.XXXXXXXX")
+          trap 'rm -rf -- "$signing"' EXIT
+          printf '%s' "$HARMOU_SIGNING_KEY_B64" | base64 --decode > "$signing/keystore.p12"
+          printf '%s\n' "$HARMOU_SIGNING_PASSWORD" > "$signing/passphrase"
+          unset HARMOU_SIGNING_KEY_B64 HARMOU_SIGNING_PASSWORD
+          export HARMOU_SIGNING_KEY="$signing/keystore.p12"
+          export HARMOU_SIGNING_PASSWORD_FILE="$signing/passphrase"
+          ANDROID_HOME="${RUNNER_TEMP}/harmou-sdk" bash rust/android/sign-apk.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: harmou-0.1-arm64-rust-preview-r3
-          path: build/rust-android/harmou-0.1-arm64-rust-preview-r3.apk
+          name: harmou-0.1-arm64-rust-preview-r4
+          path: build/rust-android/harmou-0.1-arm64-rust-preview-r4.apk
           if-no-files-found: error

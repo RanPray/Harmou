@@ -16,6 +16,8 @@ local.properties
 *.apk
 *.jks
 *.keystore
+*.p12
+*.pfx
 passphrase*
 *.pem
 *.key
