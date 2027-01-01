@@ -214,6 +214,7 @@ impl App {
         screen::set_window(native.filter(|_| on));
         let (add, remove) = if on { (WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty()) } else { (WindowManagerFlags::empty(), WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON) };
         self.activity.set_window_flags(add, remove);
+        android::show_bars(!on);
     }
 
     fn finger(&mut self, id: u64, phase: TouchPhase, x: i32, y: i32) {

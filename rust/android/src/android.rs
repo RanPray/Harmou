@@ -151,6 +151,19 @@ pub fn bars() -> Option<(i32, i32)> {
     }).flatten()
 }
 
+/// Android's own bars, gone while HarmonyOS has the screen; a swipe from the edge shows them for a moment.
+pub fn show_bars(on: bool) {
+    let Some(app) = APP.lock().unwrap().clone() else { return };
+    app.run_on_java_main_thread(Box::new(move || { with(|env, act| {
+        let w = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+        let c = env.call_method(w, "getInsetsController", "()Landroid/view/WindowInsetsController;", &[])?.l()?;
+        if c.is_null() { return Ok(()); }
+        env.call_method(&c, "setSystemBarsBehavior", "(I)V", &[2.into()])?;
+        let kinds = env.call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])?.i()?;
+        env.call_method(&c, if on { "show" } else { "hide" }, "(I)V", &[kinds.into()])?.v()
+    }); }));
+}
+
 /// Where Android has put the programs that came with the APK.
 pub fn programs() -> Option<String> {
     with(|env, act| {
