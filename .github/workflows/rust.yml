@@ -74,7 +74,10 @@ jobs:
           root="$RUNNER_TEMP/harmony/root"; ls -l "$root/vendor/etc/vulkan/icd.d" "$root/vendor/lib64/passthrough" "$root/vendor/lib64/chipsetsdk" | head -n 150
           if [ -d build/native ]; then rm -f "$root"/vendor/etc/vulkan/icd.d/*; cp -a build/native/. "$root/"; bash rust/harker/tests/lavapipe.sh "$root"; fi
           cp -a "$RUNNER_TEMP/lay/." "$root/"
-      - run: export FAULT=$(sed -n 's/.*\[fault \([a-zA-Z0-9_.]*\)\].*/\1/p' <<< "$MESSAGE"); bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root" rust/drivers/target/release/examples/without_android rust/target/release/examples/machine
+      - if: contains(github.event.head_commit.message, '[look]')
+        run: bash rust/harker/tests/look.sh "$RUNNER_TEMP/harmony/root"
+      - if: ${{ !contains(github.event.head_commit.message, '[look]') }}
+        run: export FAULT=$(sed -n 's/.*\[fault \([a-zA-Z0-9_.]*\)\].*/\1/p' <<< "$MESSAGE"); bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root" rust/drivers/target/release/examples/without_android rust/target/release/examples/machine
         env:
           # [fault NAME] in the message looks at where that program faults.
           MESSAGE: ${{ github.event.head_commit.message }}
