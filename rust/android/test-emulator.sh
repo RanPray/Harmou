@@ -55,6 +55,8 @@ shot 12-arabic 3
 adb logcat -d > "$out/logcat.txt"
 if grep -A3 -E "FATAL EXCEPTION|Fatal signal" "$out/logcat.txt" | grep -q "$app"; then exit 1; fi
 # Test the real Android compositor, including replacing the previous hardware buffer.
+# Prevent Android's one-time fullscreen tutorial from covering screenshot sample points.
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell am force-stop "$app"
 adb shell am start -W -n "$app/.HarmouActivity" --ez harmou_compositor_test true
 wait_for "compositor test submitted"
