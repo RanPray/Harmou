@@ -121,7 +121,38 @@ static void fence_properties(VkPhysicalDevice p, const VkPhysicalDeviceExternalF
     o->exportFromImportedHandleTypes = o->compatibleHandleTypes = yes ? i->handleType : 0; o->externalFenceFeatures = yes ? 3 : 0;
 }
 
-/* Shaders that lavapipe refuses are kept in /data/refused-*.spv, for the log to say why. */
+/* What lavapipe has to say goes to HarmonyOS' log. */
+static VkBool32 told(VkDebugUtilsMessageSeverityFlagBitsEXT how, VkDebugUtilsMessageTypeFlagsEXT kind, const VkDebugUtilsMessengerCallbackDataEXT *d, void *u) {
+    static unsigned n; if (n++ < 400) HiLogPrint(3, 6, 0xD001400, "mshvk", "lavapipe: %{public}s", d->pMessage ? d->pMessage : "");
+    return 0;
+}
+static VkResult create_instance(const VkInstanceCreateInfo *c, const VkAllocationCallbacks *a, VkInstance *i) {
+    const char *names[64]; uint32_t n = 0; int there = 0;
+    for (; n < c->enabledExtensionCount && n < 63; n++) { names[n] = c->ppEnabledExtensionNames[n]; there |= !strcmp(names[n], "VK_EXT_debug_utils"); }
+    if (!there) names[n++] = "VK_EXT_debug_utils";
+    VkInstanceCreateInfo k = *c; k.enabledExtensionCount = n; k.ppEnabledExtensionNames = names;
+    VkResult r = ((PFN_vkCreateInstance)theirs(0, "vkCreateInstance"))(&k, a, i);
+    if (r) return ((PFN_vkCreateInstance)theirs(0, "vkCreateInstance"))(c, a, i);
+    VkDebugUtilsMessengerCreateInfoEXT m = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT, .messageSeverity = 0x1100, .messageType = 7, .pfnUserCallback = told};
+    VkDebugUtilsMessengerEXT out;
+    PFN_vkCreateDebugUtilsMessengerEXT f = (void *)theirs(*i, "vkCreateDebugUtilsMessengerEXT");
+    if (f) f(*i, &m, 0, &out);
+    return 0;
+}
+static VkResult create_layout(VkDevice d, const VkDescriptorSetLayoutCreateInfo *c, const VkAllocationCallbacks *a, VkDescriptorSetLayout *l) {
+    VkResult r = OF(d, vkCreateDescriptorSetLayout)(d, c, a, l);
+    if (r) HiLogPrint(3, 6, 0xD001400, "mshvk", "layout refused: %{public}d", r);
+    return r;
+}
+static VkResult allocate_sets(VkDevice d, const VkDescriptorSetAllocateInfo *i, VkDescriptorSet *s) {
+    for (uint32_t k = 0; k < i->descriptorSetCount; k++) if (!i->pSetLayouts[k]) {
+        static unsigned n; if (n++ < 20) HiLogPrint(3, 6, 0xD001400, "mshvk", "a set without a layout: %{public}d of %{public}d", (int)k, (int)i->descriptorSetCount);
+        return VK_ERROR_OUT_OF_POOL_MEMORY;
+    }
+    return OF(d, vkAllocateDescriptorSets)(d, i, s);
+}
+
+/* Shaders that lavapipe refuses are kept in /data/refused-*.spv. */
 static struct { VkShaderModule m; void *code; size_t size; } modules[4096];
 static unsigned last_module;
 static VkResult create_module(VkDevice d, const VkShaderModuleCreateInfo *c, const VkAllocationCallbacks *a, VkShaderModule *m) {
@@ -151,6 +182,7 @@ static void *own(const char *name) {
         {"vkGetInstanceProcAddr", vk_icdGetInstanceProcAddr}, {"vkGetDeviceProcAddr", device_function},
         {"vkEnumerateDeviceExtensionProperties", extensions}, {"vkCreateDevice", create_device},
         {"vkGetDeviceQueue", get_queue}, {"vkGetDeviceQueue2", get_queue2}, {"vkCreateSemaphore", create_semaphore}, {"vkCreateFence", create_fence},
+        {"vkCreateInstance", create_instance}, {"vkCreateDescriptorSetLayout", create_layout}, {"vkAllocateDescriptorSets", allocate_sets},
         {"vkCreateShaderModule", create_module}, {"vkCreateGraphicsPipelines", create_pipelines},
         {"vkImportSemaphoreFdKHR", import_semaphore}, {"vkGetSemaphoreFdKHR", semaphore_file},
         {"vkImportFenceFdKHR", import_fence}, {"vkGetFenceFdKHR", fence_file},
