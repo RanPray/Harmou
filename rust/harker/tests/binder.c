@@ -119,7 +119,7 @@ int main(void) {
         CHECK(!mount(b, b, 0, MS_BIND | MS_REC, 0) && !mount("/etc", "/data/box/etc", 0, MS_BIND | MS_REC, 0) && !mount("/bin", "/data/box/bin", 0, MS_BIND, 0) && !mount("/system", "/data/box/system", 0, MS_BIND, 0) && !mount("/lib", "/data/box/lib", 0, MS_BIND, 0));
         CHECK(!access("/data/box/etc/name", R_OK) && mount("/nothing", b, 0, MS_BIND, 0) == -1);
         if (!fork()) { CHECK(!syscall(SYS_pivot_root, b, b) && !umount2(".", MNT_DETACH)); execl("/bin/sh", "sh", "-c", "test -f /etc/name && ! test -e /data && test $(pwd) = / && cd /etc && test $(pwd) = /etc && test -f ../bin/cat", (char *)0); _exit(9); }
-        CHECK(wait(&st) > 0 && !st); CHECK(!setns(out, CLONE_NEWNS) && access("/data/box/etc/name", R_OK)); _exit(0);
+        char at[64]; CHECK(wait(&st) > 0 && !st); CHECK(!chdir(b) && !setns(out, CLONE_NEWNS) && access("/data/box/etc/name", R_OK) && getcwd(at, sizeof at) && !strcmp(at, "/")); _exit(0);
     }
     { int st; CHECK(wait(&st) > 0 && !st); }
     int up[2]; CHECK(!pipe(up));

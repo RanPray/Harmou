@@ -192,6 +192,15 @@ pub fn place(dir: u64, path: &[u8], last: bool, out: &mut Buf, rest: &mut Buf) -
     mounted::cover(out)
 }
 
+/// Puts the process into its "/", as the kernel does when it enters another room.
+fn stand(out: &mut Buf) -> Result<(), i64> {
+    out.cut(0);
+    out.add(me().root).and_then(|_| out.add(b"/")).map_err(|e| -(e as i64))?;
+    mounted::cover(out)?;
+    call(CHDIR, [out.zero() as u64, 0, 0, 0, 0, 0]);
+    Ok(())
+}
+
 /// The same path without links, before anything that is mounted counts.
 fn named(dir: u64, path: &[u8], last: bool, out: &mut Buf, rest: &mut Buf) -> Result<(), i64> {
     let covered = mounted::any();
@@ -213,8 +222,6 @@ fn named(dir: u64, path: &[u8], last: bool, out: &mut Buf, rest: &mut Buf) -> Re
         base.set_len(n as usize);
         if mounted::back(base.get(), rest)? { base.cut(0); base.add(rest.get()).map_err(|e| -(e as i64))?; }
     }
-    // appspawn and others ask for "system/lib64/..." like this and mean the one in "/", wherever they stand.
-    if dir as i32 == AT_CWD as i32 && (path.starts_with(b"system/lib") || path.starts_with(b"system/framework/")) { base.cut(0); base.add(root).and_then(|_| base.add(b"/")).map_err(|e| -(e as i64))?; }
     resolve(root, base.get(), path, last, out, rest, &mut link).map_err(|e| -(e as i64))?;
     // Number 1 has another number for Android.
     if let Some(more) = out.get().strip_prefix(b"/proc/1").filter(|m| m.is_empty() || m[0] == b'/') {
@@ -362,13 +369,12 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             mounted::enter(out.get())?;
             if n == 41 {
                 // Whoever stood in the old "/" stands in the new one.
-                mounted::cover({ out.cut(0); out.add(me().root).map_err(|e| -(e as i64))?; out.add(b"/").map_err(|e| -(e as i64))?; &mut out })?;
-                call(CHDIR, [out.zero() as u64, 0, 0, 0, 0, 0]);
+                stand(&mut out)?;
             }
             0
         }
         97 => { if a[0] & 0x2_0000 != 0 { mounted::unshare()?; } 0 }
-        268 => { if a[1] == 0 || a[1] & 0x2_0000 != 0 { mounted::load(a[0]); } 0 }
+        268 => { if a[1] == 0 || a[1] & 0x2_0000 != 0 { mounted::load(a[0]); stand(&mut out)?; } 0 }
         90 => {
             if a[1] != 0 && !copy_out(a[1], &if me().ids[1] == 0 { [u32::MAX, u32::MAX, 0, u32::MAX >> 23, u32::MAX >> 23, 0] } else { [0; 6] }) { return Err(EFAULT); }
             0
