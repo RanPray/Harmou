@@ -80,7 +80,7 @@ same 'echo a word > /dev/kmsg' ''
 [[ "$(cat "$t/kmsg.log")" == "a word" ]] || { echo "FAILED: the kernel's log"; failed=1; }
 musl-gcc -O1 -o "$root/bin/init" "$(dirname "$0")/binder.c" -lpthread
 got=$(timeout -s KILL 60 "$harker" "$root" /bin/init init) || failed=1
-if [[ "$got" == $'call and answer\nthe caller\'s number\none-way\na file\nan object called back\nnews of its end\n32000 calls from 16 threads\na dead manager' ]]; then echo "ok: binder"; else printf 'FAILED: binder\n%s\n' "$got"; failed=1; fi
+if [[ "$got" == $'call and answer\nthe caller\'s number\none-way\na file\nan object called back\nnews of its end\na child with its parent\'s binder\n32000 calls from 16 threads\na dead manager' ]]; then echo "ok: binder"; else printf 'FAILED: binder\n%s\n' "$got"; failed=1; fi
 # A child that outlives init: nothing of HarmonyOS does.
 cat > "$t/left.c" <<'C'
 #include <unistd.h>
