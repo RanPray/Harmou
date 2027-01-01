@@ -81,6 +81,8 @@ jobs:
         env:
           # [fault NAME] in the message looks at where that program faults.
           MESSAGE: ${{ github.event.head_commit.message }}
+          # [short] stops after 30 seconds.
+          ROUNDS: ${{ contains(github.event.head_commit.message, '[short]') && '3' || '' }}
           TRACE: ${{ contains(github.event.head_commit.message, '[trace]') && '1' || '' }}
       # The last pictures of its screen, small, in the log.
       - if: always()

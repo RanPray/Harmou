@@ -153,8 +153,29 @@ unsafe extern "C" fn on_call(_: i32, info: *const i32, c: &mut Context) {
         return;
     }
     let a = [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]];
+    if c.x[8] == OPENAT { who_opens(c); } // LOOK
     c.x[0] = if c.x[8] == SIGPROCMASK { mask(&mut c.mask, a) } else if c.x[8] == MADVISE { give_up(a[0], a[1], a[2]) } else { answer(c.x[8], a) } as u64;
 }
+
+// LOOK begin: who opens binder in appspawn
+unsafe fn who_opens(c: &Context) {
+    if !me().program.ends_with(b"/appspawn") || !given(c.x[1]).is_ok_and(|p| p == b"/dev/binder") { return; }
+    let mut name = Buf::new();
+    let _ = name.add(me().root).and(name.add(b"/../spawn.bin"));
+    let to = call(OPENAT, [AT_CWD, name.zero() as u64, 0o2000301, 0o600, 0, 0]);
+    if to < 0 { return; }
+    let mut way = [0u64; 64];
+    (way[0], way[1]) = (c.pc, c.x[30]);
+    let mut at = c.x[29];
+    for w in &mut way[2..] { let mut f = [0u64; 2]; if at < 4096 || !copy_in(at, &mut f) { break; } *w = f[1]; if f[0] <= at { break; } at = f[0]; }
+    call(WRITE_, [to as u64, way.as_ptr() as u64, 512, 0, 0, 0]);
+    let from = call(OPENAT, [AT_CWD, c"/proc/self/maps".as_ptr() as u64, 0, 0, 0, 0]);
+    let mut part = [0u8; 4096];
+    loop { let n = call(63, [from as u64, part.as_mut_ptr() as u64, 4096, 0, 0, 0]); if n <= 0 { break; } call(WRITE_, [to as u64, part.as_ptr() as u64, n as u64, 0, 0, 0]); }
+    call(CLOSE, [from as u64, 0, 0, 0, 0, 0]);
+    call(CLOSE, [to as u64, 0, 0, 0, 0, 0]);
+}
+// LOOK end
 
 /// The mask that holds after this signal is the one in its frame. SIGSYS stays out of it: blocked, it would end the process.
 unsafe fn mask(now: &mut u64, a @ [how, new, old, size, ..]: [u64; 6]) -> i64 {
