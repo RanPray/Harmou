@@ -24,18 +24,61 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(
     let Some(activity) = activity.as_mut() else { return };
     let Some(callbacks) = activity.callbacks.as_mut() else { return };
     callbacks.onResume = Some(refresh);
-    refresh(activity);
+    show(activity, true);
 }
 
 unsafe extern "C" fn refresh(activity: *mut ANativeActivity) {
     let Some(activity) = activity.as_ref() else { return };
+    show(activity, false);
+}
+
+unsafe fn show(activity: &ANativeActivity, first_launch: bool) {
     let Ok(mut env) = JNIEnv::from_raw(activity.env) else { return };
     let host = JObject::from_raw(activity.clazz);
-    let result = env.with_local_frame(64, |env| draw(env, &host));
-    if result.is_err() && env.exception_check().unwrap_or(false) {
+    let result = env.with_local_frame(64, |env| {
+        if first_launch {
+            use_android_views(env, &host)?;
+        }
+        draw(env, &host)
+    });
+    if let Err(error) = result {
+        describe_and_clear(&mut env);
+        let result = env.with_local_frame(8, |env| startup_failure(env, &host, &error.to_string()));
+        if result.is_err() {
+            describe_and_clear(&mut env);
+        }
+    }
+}
+
+fn use_android_views(env: &mut JNIEnv<'_>, host: &JObject<'_>) -> Result<()> {
+    let window = env.call_method(host, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+    // NativeActivity claims the surface and input queue before loading Rust.
+    // Release both before ViewRoot attaches so Android draws and dispatches to our views.
+    let none = JObject::null();
+    env.call_method(&window, "takeSurface", "(Landroid/view/SurfaceHolder$Callback2;)V", &[(&none).into()])?;
+    env.call_method(&window, "takeInputQueue", "(Landroid/view/InputQueue$Callback;)V", &[(&none).into()])?;
+    let format = env.get_static_field("android/graphics/PixelFormat", "RGBA_8888", "I")?.i()?;
+    env.call_method(window, "setFormat", "(I)V", &[format.into()])?;
+    Ok(())
+}
+
+fn describe_and_clear(env: &mut JNIEnv<'_>) {
+    if env.exception_check().unwrap_or(false) {
         let _ = env.exception_describe();
         let _ = env.exception_clear();
     }
+}
+
+fn startup_failure(env: &mut JNIEnv<'_>, host: &JObject<'_>, detail: &str) -> Result<()> {
+    let tag = JObject::from(env.new_string("Harmou")?);
+    let report = JObject::from(env.new_string(format!("Device check screen failed: {detail}"))?);
+    env.call_static_method("android/util/Log", "e", "(Ljava/lang/String;Ljava/lang/String;)I", &[(&tag).into(), (&report).into()])?;
+    let view = env.new_object("android/widget/TextView", "(Landroid/content/Context;)V", &[host.into()])?;
+    let message = JObject::from(env.new_string(format!("Harmou\n{detail}"))?);
+    env.call_method(&view, "setText", "(Ljava/lang/CharSequence;)V", &[(&message).into()])?;
+    env.call_method(&view, "setGravity", "(I)V", &[17.into()])?;
+    env.call_method(host, "setContentView", "(Landroid/view/View;)V", &[(&view).into()])?;
+    Ok(())
 }
 
 fn draw(env: &mut JNIEnv<'_>, host: &JObject<'_>) -> Result<()> {
