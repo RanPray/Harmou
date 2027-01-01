@@ -77,12 +77,10 @@ jobs:
       - if: contains(github.event.head_commit.message, '[look')
         run: bash rust/harker/tests/look.sh "$RUNNER_TEMP/harmony/root"
       - if: ${{ !contains(github.event.head_commit.message, '[look]') }}
-        run: export FAULT=$(sed -n 's/.*\[fault \([a-zA-Z0-9_.]*\)\].*/\1/p' <<< "$MESSAGE"); bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root" rust/drivers/target/release/examples/without_android rust/target/release/examples/machine
+        run: export ROUNDS=$(sed -n 's/.*\[rounds \([0-9]*\)\].*/\1/p' <<< "$MESSAGE") FAULT=$(sed -n 's/.*\[fault \([a-zA-Z0-9_.]*\)\].*/\1/p' <<< "$MESSAGE"); bash rust/harker/tests/harmony.sh rust/harker/runtime/target/aarch64-unknown-none-softfloat/release/harker "$RUNNER_TEMP/harmony/root" rust/drivers/target/release/examples/without_android rust/target/release/examples/machine
         env:
-          # [fault NAME] in the message looks at where that program faults.
+          # [fault NAME] in the message looks at where that program faults, [rounds N] stops after N times 10 seconds.
           MESSAGE: ${{ github.event.head_commit.message }}
-          # [short] stops after 30 seconds.
-          ROUNDS: ${{ contains(github.event.head_commit.message, '[short]') && '3' || '' }}
           TRACE: ${{ contains(github.event.head_commit.message, '[trace]') && '1' || '' }}
       # The last pictures of its screen, small, in the log.
       - if: always()

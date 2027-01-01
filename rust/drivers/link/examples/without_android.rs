@@ -45,6 +45,7 @@ fn draw(all: &All, layers: &[Layer], w: i32, h: i32) -> Vec<u8> {
             None => { println!("unknown memory {}", l.memory); continue }
         };
         drop(all);
+        println!("  layer {:?} {:?}: {} of {} bytes are not 0", head.format, l.to, bytes.iter().filter(|b| **b != 0).count(), bytes.len());
         let step = format::step(head.format) as usize;
         let turn = l.flags >> 2 & 3;
         for y in l.to.y.max(0)..(l.to.y + l.to.h).min(h) {

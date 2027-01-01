@@ -20,7 +20,7 @@ cd "$2"; [[ -z "${3:-}" ]] || { mkfifo "$2/../hands"; "$4" "$2/.." 720 1600 <> "
 printf "hilog.buffersize.%s=8388608\n" global app core init > "$2/sys_prod/etc/param/harmou_test.para"
 "$1" "$2" /system/bin/init init > /dev/null 2>&1 &
 # Where a program faults, for as often as it does.
-[[ -z "${FAULT:-}" ]] || (for _ in 1; do until p=$(pgrep -f "^harker.*$FAULT" | head -n 1); [[ -n "$p" ]]; do sleep 0.1; done; timeout 65 gdb -q -batch -p "$p" -x "$5" 2>&1 | grep -v '^\[\(New\|Thread\)\|^warning' | tail -n 60; done) > "$2/../fault.log" &
+[[ -z "${FAULT:-}" ]] || (for _ in 1 2; do until p=$(pgrep -f "^harker.*$FAULT" | head -n 1); [[ -n "$p" ]]; do sleep 0.1; done; timeout 200 gdb -q -batch -p "$p" -x "$5" 2>&1 | grep -v '^\[\(New\|Thread\)\|^warning' | tail -n 60; done) > "$2/../fault.log" &
 # Its log is read while it runs: it is gone with the last of it.
 for i in $(seq ${ROUNDS:-32}); do sleep 10; timeout 20 "$1" "$2" /system/bin/hilog hilog -x > "$2/../hilog.new" 2>/dev/null; [[ $(wc -l < "$2/../hilog.new") -lt 50 ]] || cat "$2/../hilog.new" >> "$2/../hilog.all"; done
 echo "-- where they stand"; for p in /proc/[0-9]*; do readlink $p/cwd; done 2>/dev/null | sed "s#^$2#R#" | sort | uniq -c | sort -rn | head -n 20
