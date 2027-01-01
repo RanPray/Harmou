@@ -1,6 +1,6 @@
 //! The calls that Harker answers in the place of Android's kernel: those with a path, those about who the process is,
 //! the start of another program, and those that could switch off the signal all of this arrives by.
-use crate::elf;
+use crate::{elf, shared};
 use crate::kernel::*;
 use crate::{me, me_mut, BASE, SPAN};
 use harker::path::{inside, resolve, Buf, MAX};
@@ -9,12 +9,17 @@ const SIGSYS: u64 = 31;
 const SIGSYS_BIT: u64 = 1 << (SIGSYS - 1);
 
 /// Sorted, for the filter.
-const OURS: [u64; 50] = [
+const OURS: [u64; 72] = [
     GETCWD, MKNODAT, MKDIRAT, UNLINKAT, SYMLINKAT, LINKAT, RENAMEAT, STATFS, TRUNCATE, FACCESSAT, CHDIR, FCHMODAT, FCHOWNAT, FCHOWN, OPENAT,
     READLINKAT, NEWFSTATAT, UTIMENSAT, SIGACTION, SIGPROCMASK,
     143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, BIND, CONNECT, SENDTO, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
-    // extended attributes by path
-    5, 6, 8, 9, 11, 12,
+    // extended attributes
+    5, 6, 7, 8, 9, 10, 11, 12,
+    // mounts, roots and rooms of its own; capabilities; the clock, the machine's names and its end
+    39, 40, 41, 51, 97, 268, 90, 91, 112, 161, 162, 170, REBOOT,
+    // who goes first
+    119, 140, 274,
+    GETPID, GETPPID, KILL, TGKILL,
 ];
 
 #[repr(C)]
@@ -152,16 +157,26 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         OPENAT => {
             place(a[0], given(a[1])?, !flag(2, 0o100000) && a[2] & 0o300 != 0o300, &mut out, &mut rest)?;
             // The kernel's log is closed to apps: what HarmonyOS writes there goes into a file beside its root.
-            if out.get() == b"/dev/kmsg" && a[2] & 3 != 0 {
+            if inside(me().root, out.get()) == Some(b"/dev/kmsg") && a[2] & 3 != 0 {
                 out.cut(0);
                 out.add(me().root).and(out.add(b"/../kmsg.log")).map_err(|e| -(e as i64))?;
                 return Ok(call(OPENAT, [AT_CWD, out.zero() as u64, 0o2101 | a[2] & 0o2000000, 0o600, 0, 0]));
             }
+            // The settings of Android's kernel are not HarmonyOS' to change.
+            if out.get().starts_with(b"/proc/sys/") && a[2] & 3 != 0 { return Ok(call(OPENAT, [AT_CWD, c"/dev/null".as_ptr() as u64, a[2] & 0o2000003, 0, 0, 0])); }
             call(OPENAT, [AT_CWD, out.zero() as u64, a[2], a[3], 0, 0])
         }
         // Programs fall back to openat.
         OPENAT2 => ENOSYS,
-        MKDIRAT | UNLINKAT | MKNODAT => at(0, false)?,
+        MKDIRAT | UNLINKAT => at(0, false)?,
+        MKNODAT => match at(0, false)? {
+            // An app makes no devices. What HarmonyOS means by them lies elsewhere; the name is there.
+            EPERM | EACCES if matches!(a[2] & 0o170000, 0o020000 | 0o060000) => {
+                let fd = call(OPENAT, [AT_CWD, out.zero() as u64, 0o2000301, 0o600, 0, 0]);
+                if fd >= 0 { call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]); 0 } else { fd }
+            }
+            r => r,
+        },
         FACCESSAT | FCHMODAT => at(0, true)?,
         FACCESSAT2 | NEWFSTATAT | STATX | UTIMENSAT => {
             let flags = if n == STATX { 2 } else { 3 };
@@ -194,6 +209,25 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             place(a[2], given(a[3])?, false, &mut to, &mut rest)?;
             call(n, [AT_CWD, out.zero() as u64, AT_CWD, to.zero() as u64, if n == LINKAT { 0 } else { a[4] }, 0])
         }
+        5 | 6 | 8 | 9 if given(a[1])?.starts_with(b"security.") => {
+            place(AT_CWD, given(a[0])?, !matches!(n, 6 | 9), &mut out, &mut rest)?;
+            label(n, out.zero() as u64, a)
+        }
+        7 | 10 => if given(a[1])?.starts_with(b"security.") { label(n, a[0], a) } else { call(n, a) },
+        GETPID | GETPPID => shared::seen(call(n, a)),
+        KILL | TGKILL => call(n, [shared::real(a[0] as i32 as i64) as u64, a[1], a[2], 0, 0, 0]),
+        // shortcut: nothing is mounted and no process gets a root or a room of its own; apps of HarmonyOS need that.
+        39 | 40 | 41 | 97 | 268 => 0,
+        51 => { place(AT_CWD, given(a[0])?, true, &mut out, &mut rest)?; call(FACCESSAT, [AT_CWD, out.zero() as u64, 0, 0, 0, 0]) }
+        90 => {
+            if a[1] != 0 && !copy_out(a[1], &if me().ids[1] == 0 { [u32::MAX, u32::MAX, 0, u32::MAX >> 23, u32::MAX >> 23, 0] } else { [0; 6] }) { return Err(EFAULT); }
+            0
+        }
+        91 | 112 | 161 | 162 | 170 => 0,
+        // Its end ends the process, and with it init: the app sees that.
+        REBOOT => if a[2] == 0 || a[2] == 0x89abcdef { 0 } else { exit(0) },
+        // Android gives an app no first place; asking for one is no error.
+        119 | 140 | 274 => match call(n, a) { EPERM | EACCES => 0, r => r },
         CHDIR | STATFS | TRUNCATE | 5 | 6 | 8 | 9 | 11 | 12 => {
             // Of each pair of attribute calls the second looks at a link itself.
             place(AT_CWD, given(a[0])?, !matches!(n, 6 | 9 | 12), &mut out, &mut rest)?;
@@ -257,6 +291,27 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         EXECVE => exec(a[0], a[1], a[2], &mut out, &mut rest)?,
         _ => call(n, a),
     })
+}
+
+/// HarmonyOS' labels of files: Android's own must stay, so theirs lie beside them, and nothing goes by them.
+unsafe fn label(n: u64, file: u64, a: [u64; 6]) -> i64 {
+    const NONE: &[u8] = b"u:object_r:unlabeled:s0\0";
+    let name = match text(a[1]) {
+        b"security.selinux" => c"user.harker.selinux",
+        b"security.sehash" => c"user.harker.sehash",
+        _ => return if n < 8 { 0 } else { -61 },
+    };
+    let r = call(n, [file, name.as_ptr() as u64, a[2], a[3], a[4], 0]);
+    match r {
+        // Links and devices take none.
+        EPERM | -95 if n < 8 => 0,
+        EPERM | -95 | -61 if n >= 8 && name == c"user.harker.selinux" => {
+            if a[3] == 0 { return NONE.len() as i64; }
+            if a[3] < NONE.len() as u64 { return -34; }
+            if copy(NONE.as_ptr() as u64, a[2], NONE.len()) { NONE.len() as i64 } else { EFAULT }
+        }
+        r => r,
+    }
 }
 
 const OWNER: &core::ffi::CStr = c"user.harker.owner";

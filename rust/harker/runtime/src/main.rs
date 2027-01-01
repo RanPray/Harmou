@@ -13,6 +13,7 @@
 
 mod elf;
 mod kernel;
+mod shared;
 mod sys;
 
 use core::arch::global_asm;
@@ -83,6 +84,7 @@ unsafe extern "C" fn main(sp: *const u64) -> ! {
     let n = call(READLINKAT, [AT_CWD, c"/proc/self/exe".as_ptr() as u64, m.own.as_mut_ptr() as u64, 511, 0, 0]);
     if n <= 0 { die(b"harker: where is it itself", n); }
 
+    shared::attach(root, !again && matches!(m.program, b"/init" | b"/bin/init" | b"/system/bin/init"));
     sys::answer_signals();
     let program = elf::load(m.program).unwrap_or_else(|e| { say(m.program); die(b": cannot be started", e) });
     let loader = program.loader().map(|l| elf::load(l).unwrap_or_else(|e| { say(l); die(b": the loader cannot be started", e) }));
