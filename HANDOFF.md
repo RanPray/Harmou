@@ -12,9 +12,9 @@
 | --- | --- | --- | --- |
 | Interface, all pages, 7 languages | yes | pictures of each page; the app itself in an Android 15 emulator | no |
 | Download of the firmware | yes | the address works from CI (curl); Android's own download was not tried | no |
-| Import, check and unpacking | yes | CI: a made-up package in the emulator, HUAWEI's real package on ARM64 Linux | no |
+| Import, check and unpacking | yes | CI: a made-up package in the emulator; HUAWEI's real package whole, all sums right, in 76 s on ARM64 Linux | no |
 | Sharing of logs | yes | the ZIP's form only | no |
-| Harker's first part | yes | ARM64 Linux: see `harker/tests/guest.sh` and `harmony.sh` | no |
+| Harker's first part | yes | ARM64 Linux: HarmonyOS' own `sh`, `toybox`, `param` and `hilog` run from the real firmware (`harker/tests/harmony.sh`), and the cases of `guest.sh` | no |
 | HarmonyOS starts, home screen | **no** | no | no |
 | Turnip and PanVK in the APK | **no** | no | no |
 
@@ -57,12 +57,12 @@ bash rust/android/build-apk.sh --unsigned                         # an intermedi
 
 [`rust.yml`](.github/workflows/rust.yml) runs on each push: tests and pictures, Harker on ARM64, the app in an emulator, and the APK signed with the Actions secrets `HARMOU_SIGNING_KEY_B64` and `HARMOU_SIGNING_PASSWORD`. With `[firmware]` in the commit message, or started by hand, it also loads HUAWEI's package, unpacks it and runs its programs in Harker. Nothing of the firmware is kept as an artifact; keep it so, and out of the repository.
 
-**Nothing goes to GitHub Releases until 0.1 is stable** (the owner, 2027-01-01). Until then share the `harmou-apk` artifact of a run on branch `harmou`, and raise `versionCode` in `rust/android/AndroidManifest.xml` before each shared build. r5 was shared from run 53149449838. For the release: write [`RELEASE.md`](rust/android/RELEASE.md) and have a tag `v0.1-preview-rN` with the same number pushed; the workflow publishes only when all tests pass. Claude's cloud sessions may push branches, not tags.
+**Nothing goes to GitHub Releases until 0.1 is stable** (the owner, 2027-01-01). Until then share the `harmou-apk` artifact of a run on branch `harmou`, and raise `versionCode` in `rust/android/AndroidManifest.xml` before each shared build. r5 was shared from run 53149449838; it lacks the links of HarmonyOS' "/", so its programs do not start there, and r6 makes the files again. For the release: write [`RELEASE.md`](rust/android/RELEASE.md) and have a tag `v0.1-preview-rN` with the same number pushed; the workflow publishes only when all tests pass. Claude's cloud sessions may push branches, not tags.
 
 ## Next
 
 1. A result from a real Snapdragon phone: does r5 open (an early preview was black), does Harker's check pass, does the import end. Logs come from Settings, Share logs.
-2. Harker toward HarmonyOS' init (users of a process are remembered, owners of files not yet): owners, mounts for each process, `/dev` and `/proc` stand-ins, sockets by name, then binder with shared memory and access tokens. Droidmony's `docs/how-it-works.md` says what each needs.
+2. Harker toward HarmonyOS' init. Done: who a process is, whose a folder is, sockets that are files. Seen in CI next: `init` ends at once (it wants to be process 1), `samgr` and `sa_main` end with 255 (no binder), all miss `/dev/kmsg`. To do: init's number, mounts for each process, stand-ins for `/dev` and `/proc`, then binder with shared memory and access tokens. Droidmony's `docs/how-it-works.md` says what each needs.
 3. Speed: calls of HarmonyOS' C library go through a signal now. Rewriting them at install to jump into Harker saves that.
 4. Display, touch and sound drivers; Turnip and PanVK (`drivers/mesa`, `drivers/mali` build them) into the APK when there is something to draw.
 5. Android's downloader cannot pause, so the app offers only cancel.
