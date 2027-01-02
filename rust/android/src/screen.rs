@@ -24,6 +24,8 @@ extern "C" {
     fn AHardwareBuffer_allocate(d: *const Description, out: *mut Raw) -> c_int;
     fn AHardwareBuffer_describe(b: Raw, d: *mut Description);
     fn AHardwareBuffer_release(b: Raw);
+    fn AHardwareBuffer_lock(b: Raw, usage: u64, fence: c_int, rect: *const Area, data: *mut Raw) -> c_int;
+    fn AHardwareBuffer_unlock(b: Raw, fence: *mut c_int) -> c_int;
     fn ANativeWindow_acquire(w: Raw);
     fn ANativeWindow_release(w: Raw);
 }
@@ -279,6 +281,49 @@ fn release_fences(stats: Raw, before: &[(Arc<Surface>, Arc<Buffer>)]) -> Vec<Own
     }
 }
 
+/// Sample the hidden boot frame before acknowledging it to the guest. Log counts only.
+fn sample_boot_pixels(layers: &[Layer], fds: &[OwnedFd], number: u64) {
+    let Some(layer) = layers.iter().find(|layer| layer.format == format::RGBA && layer.from.w > 0 && layer.from.h > 0) else { return };
+    let Some(buffer) = screen().pictures.lock().unwrap().get(&layer.memory).cloned() else { return };
+    if let Some(fence) = usize::try_from(layer.fence).ok().and_then(|i| fds.get(i)) {
+        let mut entry = libc::pollfd { fd: fence.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        if unsafe { libc::poll(&mut entry, 1, 30) } <= 0 || entry.revents & libc::POLLIN == 0 {
+            log::info!("HarmonyOS frame {number}: acquire fence not ready for pixel sample");
+            return;
+        }
+    }
+    let mut d = Description::default();
+    let mut data: Raw = std::ptr::null_mut();
+    unsafe {
+        AHardwareBuffer_describe(buffer.0, &mut d);
+        let (x, y) = (layer.from.x.max(0) as u32, layer.from.y.max(0) as u32);
+        let w = (layer.from.w as u32).min(d.w.saturating_sub(x));
+        let h = (layer.from.h as u32).min(d.h.saturating_sub(y));
+        if d.format != 1 || d.stride < d.w || w == 0 || h == 0 { return; }
+        let status = AHardwareBuffer_lock(buffer.0, 3, -1, std::ptr::null(), &mut data);
+        if status != 0 {
+            log::info!("HarmonyOS frame {number}: Android buffer CPU read failed ({status})");
+            return;
+        }
+        let mut lit = 0;
+        let mut alpha = 0;
+        const GRID: u32 = 24;
+        if !data.is_null() {
+            for row in 0..GRID {
+                let line = (y + (2 * row + 1) * h / (2 * GRID)) as usize * d.stride as usize;
+                for col in 0..GRID {
+                    let at = line + (x + (2 * col + 1) * w / (2 * GRID)) as usize;
+                    let [r, g, b, a] = data.cast::<[u8; 4]>().add(at).read();
+                    lit += (r.max(g).max(b) >= 24) as u32;
+                    alpha += (a != 0) as u32;
+                }
+            }
+        }
+        let _ = AHardwareBuffer_unlock(buffer.0, std::ptr::null_mut());
+        log::info!("HarmonyOS frame {number}: {lit}/{} lit samples, {alpha}/{} nontransparent", GRID * GRID, GRID * GRID);
+    }
+}
+
 fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
     let s = screen();
     let layers = &m.layers[..m.head.n as usize];
@@ -299,10 +344,17 @@ fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
         Some(w) => put(w, layers, &fds, Some((c.clone(), m.head.number))),
         // Nobody looks.
         None => {
-            *s.last.lock().unwrap() = Some(Frame { layers: layers.to_vec(), fences: fds });
             drop(w);
-            std::thread::sleep(Duration::from_millis(15));
-            shown(c, m.head.number);
+            if received < 3 { sample_boot_pixels(layers, &fds, m.head.number); }
+            let mut window = s.window.lock().unwrap();
+            if let Some(w) = window.as_mut() {
+                put(w, layers, &fds, Some((c.clone(), m.head.number)));
+            } else {
+                *s.last.lock().unwrap() = Some(Frame { layers: layers.to_vec(), fences: fds });
+                drop(window);
+                std::thread::sleep(Duration::from_millis(15));
+                shown(c, m.head.number);
+            }
         }
     }
 }
@@ -380,11 +432,6 @@ fn beat() {
 /// Exercise the same SurfaceControl pipe in Android CI without a physical GPU or guest firmware.
 #[cfg(feature = "emulator")]
 pub fn test_pattern(width: u32, height: u32) -> std::io::Result<()> {
-    #[link(name = "nativewindow")]
-    extern "C" {
-        fn AHardwareBuffer_lock(b: Raw, usage: u64, fence: c_int, rect: *const Area, data: *mut Raw) -> c_int;
-        fn AHardwareBuffer_unlock(b: Raw, fence: *mut c_int) -> c_int;
-    }
     let mut w = screen().window.lock().unwrap();
     let w = w.as_mut().ok_or_else(|| std::io::Error::other("no compositor window"))?;
     let bounds = link::Rect { x: 0, y: 0, w: width as i32, h: height as i32 };

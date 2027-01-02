@@ -19,7 +19,7 @@ const WAY: [(&str, &str, f32); 9] = [
     ("bootevent.renderservice.ready", "b_screen", 0.50),
     ("bootevent.appfwk.ready", "b_screen", 0.62),
     ("bootevent.bootanimation.started", "b_screen", 0.70),
-    ("bms.main.bundles.ready", "b_home", 0.85),
+    ("bootevent.bms.main.bundles.ready", "b_home", 0.85),
     ("bootevent.launcher.ready", "b_home", 1.0),
 ];
 
@@ -79,7 +79,7 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
         log::info!("HarmonyOS Turnip compatibility mode: {mode}");
     }
     let mut init = command.spawn()?;
-    let (mut read, mut left, mut shown) = (0, String::new(), false);
+    let (mut read, mut left, mut reached, mut shown) = (0, String::new(), 0u16, false);
     let end = loop {
         if let Some(s) = init.try_wait()? { break Err(io::Error::other(format!("init ended: {s}"))); }
         // With init, Harker ends all the others.
@@ -89,7 +89,12 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
             f.seek(SeekFrom::Start(read))?;
             read += f.read_to_end(&mut b)? as u64;
             left += &String::from_utf8_lossy(&b);
-            for (event, stage, level) in WAY { if left.contains(event) { tell(News::Way(stage, level, event)); } }
+            for (index, (event, stage, level)) in WAY.into_iter().enumerate() {
+                if reached & (1 << index) == 0 && harmou::logs::guest_parameter_set(&left, event) {
+                    reached |= 1 << index;
+                    tell(News::Way(stage, level, event));
+                }
+            }
             // The start of a name may be at the end of what there is so far.
             let keep = (left.len().saturating_sub(64)..left.len()).find(|i| left.is_char_boundary(*i)).unwrap_or(left.len());
             left.drain(..keep);
@@ -102,7 +107,7 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
 }
 
 /// Export a bounded dump of the guest graphics tags while its hilog service is alive.
-pub fn graphics_log(dir: &Path) -> Vec<u8> {
+pub fn graphics_log(dir: &Path, running: bool) -> Vec<u8> {
     fn capture(root: &Path) -> io::Result<Vec<u8>> {
         const LIMIT: u64 = 256 * 1024;
         let runtime = harker().ok_or(io::ErrorKind::NotFound)?;
@@ -119,5 +124,16 @@ pub fn graphics_log(dir: &Path) -> Vec<u8> {
         if output.is_empty() { return Err(io::Error::other(format!("hilog returned no graphics messages ({status})"))); }
         Ok(output)
     }
-    capture(&dir.join("root")).unwrap_or_else(|err| format!("{err}\n").into_bytes())
+    let root = dir.join("root");
+    let mut output = if running {
+        capture(&root).unwrap_or_else(|err| format!("{err}\n").into_bytes())
+    } else {
+        Vec::new()
+    };
+    let persisted = harmou::logs::guest_graphics_from_disk(&root);
+    if !persisted.is_empty() {
+        output.extend_from_slice(b"\n--- persisted guest graphics logs ---\n");
+        output.extend_from_slice(&persisted);
+    }
+    output
 }

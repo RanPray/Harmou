@@ -241,7 +241,8 @@ impl App {
             let mut files = vec![("device.txt", about.into_bytes())];
             for name in ["harmou.log", "harmou.prev.log", "harker.log"] { if let Ok(b) = fs::read(data.join(name)) { files.push((name, logs::tail(b))); } }
             if let Ok(b) = fs::read(guest.join("kmsg.log")) { files.push(("kmsg.log", logs::tail(b))); }
-            if running { files.push(("harmony-graphics.txt", harmony::graphics_log(&guest))); }
+            let graphics = harmony::graphics_log(&guest, running);
+            if !graphics.is_empty() { files.push(("harmony-graphics.txt", graphics)); }
             if let Ok(o) = Command::new("/system/bin/logcat").args(["-d", "-v", "threadtime"]).output() { files.push(("logcat.txt", logs::tail(o.stdout))); }
             let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             android::share(&format!("harmou-logs-{time}.zip"), &logs::zip(&files), title);

@@ -1,6 +1,46 @@
 //! What "Share logs" hands on: one ZIP.
 use flate2::{write::DeflateEncoder, Compression, Crc};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+
+/// Init registers names before starting services. Only a parameter service write signals progress.
+pub fn guest_parameter_set(log: &str, name: &str) -> bool {
+    log.match_indices("key: ").any(|(at, prefix)| {
+        log[at + prefix.len()..].strip_prefix(name)
+            .is_some_and(|tail| tail.starts_with(|c: char| c.is_whitespace() || c == '[' || c == '<'))
+    })
+}
+
+/// Read recent Huawei HiLog rotations when the live socket has no matching graphics entries.
+pub fn guest_graphics_from_disk(root: &Path) -> Vec<u8> {
+    const LIMIT: usize = 256 * 1024;
+    let mut logs: Vec<_> = std::fs::read_dir(root.join("data/log/hilog")).into_iter().flatten().flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|ty| ty.is_file())
+                && entry.file_name().to_str().is_some_and(|n| n.starts_with("hilog.") && n.ends_with(".gz"))
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    logs.sort_unstable();
+    let mut output = Vec::new();
+    for (_, path) in logs.iter().rev().take(4).rev() {
+        let Ok(file) = std::fs::File::open(path) else { continue };
+        let gzip = flate2::read::MultiGzDecoder::new(file).take(4 << 20);
+        for line in BufReader::new(gzip).lines().map_while(Result::ok) {
+            if ["/mshvk:", "/skia:", "/HwStartupGuide:", "/HCODEC:", "/Harmou:"].iter().any(|tag| line.contains(tag)) {
+                output.extend_from_slice(line.as_bytes());
+                output.push(b'\n');
+            }
+        }
+    }
+    if output.len() > LIMIT {
+        let cut = output.len() - LIMIT;
+        let after_line = output[cut..].iter().position(|&byte| byte == b'\n').map_or(output.len(), |n| cut + n + 1);
+        output.drain(..after_line);
+    }
+    output
+}
+
 
 /// The last part of a log, as long logs say at their end what went wrong.
 pub fn tail(mut b: Vec<u8>) -> Vec<u8> {
@@ -32,6 +72,30 @@ pub fn zip(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Compression, Write};
+    #[test]
+    fn only_actual_parameter_writes_report_launcher_ready() {
+        let key = "bootevent.launcher.ready";
+        assert!(!super::guest_parameter_set("ServiceLaunch name: bootevent.launcher.ready", key));
+        assert!(!super::guest_parameter_set("key: bootevent.launcher.ready.other", key));
+        assert!(!super::guest_parameter_set("key: bootevent.launcher.ready", key));
+        assert!(super::guest_parameter_set("Handle set param msgId 7 pid 130 key: bootevent.launcher.ready[pid=1]", key));
+    }
+
+    #[test]
+    fn filters_persisted_guest_graphics_logs() {
+        let root = std::env::temp_dir().join(format!("harmou-hilog-{}", std::process::id()));
+        let dir = root.join("data/log/hilog");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(dir.join("hilog.001.test.gz")).unwrap();
+        let mut gzip = flate2::write::GzEncoder::new(file, Compression::default());
+        gzip.write_all(b"render_service/mshvk: test graphics\nother/Tag: unrelated\n").unwrap();
+        gzip.finish().unwrap();
+        let observed = super::guest_graphics_from_disk(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(observed, b"render_service/mshvk: test graphics\n");
+    }
+
     #[test]
     fn a_common_tool_reads_the_zip() {
         let p = std::env::temp_dir().join(format!("harmou-logs-{}.zip", std::process::id()));
