@@ -4,6 +4,7 @@ pub mod atlas;
 pub mod device;
 pub mod firmware;
 pub mod gfx;
+pub mod graphics;
 pub mod image;
 pub mod locale;
 pub mod logs;

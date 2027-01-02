@@ -3,11 +3,13 @@
 
 mod android;
 mod harmony;
+mod graphics;
 mod screen;
 
 use android::Download;
 use harmou::device::{self, Device, Gpu};
 use harmou::locale::Locale;
+use harmou::graphics::{Driver, meter_line};
 use harmou::machine::{Finger, Input};
 use harmou::text::text;
 use harmou::ui::{Boot, Event, Firmware, Ui, REPOSITORY};
@@ -27,9 +29,9 @@ use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
 use winit::window::{Window, WindowId};
 
 /// What the threads tell the window.
-enum News { Picked, Progress(f32), Installed(Result<(), &'static str>), SelfTest(bool), Line(String), Ran(bool), Way(&'static str, f32, &'static str), Shown, Ended(bool) }
+enum News { Picked, Progress(f32), Installed(Result<(), &'static str>), SelfTest(bool), Line(String), Ran(bool), Way(&'static str, f32, &'static str), Shown, Ended(bool), DriverImported(bool) }
 
-struct Screen { window: Arc<Window>, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration }
+struct Screen { window: Arc<Window>, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, configured: Option<(u32, u32)> }
 
 struct App {
     activity: AndroidApp,
@@ -54,6 +56,10 @@ struct App {
     /// HarmonyOS has the window and the fingers; each of them has a place of its own.
     live: bool,
     fingers: [Option<u64>; 10],
+    active_driver: Driver,
+    last_milestone: Instant,
+    meter_tick: Instant,
+    meter_frames: u64,
 }
 
 impl App {
@@ -123,6 +129,8 @@ impl App {
         let name = self.adapter.as_ref().map(|a| a.get_info().name).unwrap_or_default();
         let there = |p: &str| Path::new(p).exists();
         let gpu = if there("/dev/kgsl-3d0") || name.contains("Adreno") || cfg!(feature = "emulator") { Gpu::Adreno } else if there("/dev/mali0") || name.contains("Mali") || name.contains("Immortalis") { Gpu::Mali } else { Gpu::Other };
+        self.ui.graphics.hardware = match gpu { Gpu::Adreno => Driver::Turnip, Gpu::Mali => Driver::PanVk, Gpu::Other => Driver::Auto };
+        self.ui.graphics.imported = graphics::has_import(&self.data, self.ui.graphics.hardware);
         let device = Device {
             chip: p.chip,
             arm64: p.arm64 || cfg!(feature = "emulator"),
@@ -189,15 +197,20 @@ impl App {
 
     fn start(&mut self) {
         // The one before is still being ended.
-        if self.runs { self.ui.boot = Some(Boot { title: "boot_title", stage: "b_system", level: 0.0, line: String::new(), end: Some(Err(())), shown: false }); return; }
+        if self.runs { return; }
         let Some(window) = self.screen.as_ref().map(|s| s.window.clone()) else { return };
         self.ui.boot = Some(Boot { title: "boot_title", stage: "b_system", level: 0.03, line: String::new(), end: None, shown: false });
         self.runs = true;
         self.stop = Arc::new(AtomicBool::new(false));
         let size = window.inner_size();
         let hz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60, |r| (r as i32 + 500) / 1000);
+        let driver = self.ui.graphics.effective();
+        let gpu = self.ui.graphics.hardware;
+        self.active_driver = driver;
+        self.last_milestone = Instant::now();
+        self.ui.boot_waiting = false;
         let turnip_debug = self.device.as_ref().and_then(|d| device::turnip_debug(d.gpu, &d.gpu_name));
-        let s = harmony::Start { version: self.ui.version.clone(), zone: android::zone().unwrap_or("Etc/UTC".into()), size: (size.width, size.height), hz, dpi: (window.scale_factor() * 160.0) as i32, turnip_debug };
+        let s = harmony::Start { version: self.ui.version.clone(), zone: android::zone().unwrap_or("Etc/UTC".into()), size: (size.width, size.height), hz, dpi: (window.scale_factor() * 160.0) as i32, turnip_debug, gpu, driver };
         let (news, stop, dir, log, input) = (self.news.clone(), self.stop.clone(), self.harmony(), self.data.join("harker.log"), self.input.clone());
         std::thread::spawn(move || {
             let r = harmony::run(&dir, &log, &s, &input, &stop, &|n| { let _ = news.send_event(n); });
@@ -210,16 +223,38 @@ impl App {
     fn show_harmony(&mut self, on: bool) {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let native = self.screen.as_ref().and_then(|s| match s.window.window_handle().ok()?.as_raw() { RawWindowHandle::AndroidNdk(h) => Some(h.a_native_window.as_ptr()), _ => None });
+        if !on { self.release_fingers(); }
         self.live = screen::set_window(native.filter(|_| on));
+        self.meter_tick = Instant::now();
+        self.meter_frames = screen::presented();
+        log::info!("Guest display attached: {}", self.live);
         if on && !self.live { log::warn!("HarmonyOS could not attach to the Android window"); }
-        let on = self.live;
-        self.fingers = [None; 10];
-        let (add, remove) = if on { (WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty()) } else { (WindowManagerFlags::empty(), WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON) };
-        self.activity.set_window_flags(add, remove);
-        android::show_bars(!on);
-        if !on {
+        self.window_flags();
+        if !self.live {
             if let Some(size) = self.screen.as_ref().map(|s| s.window.inner_size()) { self.resize(size.width, size.height); }
         }
+    }
+
+    fn release_fingers(&mut self) {
+        if self.live {
+            if let Some(input) = self.input.lock().unwrap().as_mut() {
+                let mut remaining = self.fingers.iter().flatten().count();
+                for (slot, finger) in self.fingers.iter_mut().enumerate() {
+                    if finger.take().is_some() {
+                        remaining -= 1;
+                        input.touch(slot as u32, Finger::Up, 0, 0, remaining);
+                    }
+                }
+            }
+        }
+        self.fingers = [None; 10];
+    }
+
+    fn window_flags(&self) {
+        let flags = WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON;
+        let (add, remove) = if self.live { (flags, WindowManagerFlags::empty()) } else { (WindowManagerFlags::empty(), flags) };
+        self.activity.set_window_flags(add, remove);
+        android::show_bars(!self.live);
     }
 
     fn finger(&mut self, id: u64, phase: TouchPhase, x: i32, y: i32) {
@@ -231,11 +266,24 @@ impl App {
         if let Some(i) = self.input.lock().unwrap().as_mut() { i.touch(slot as u32, what, x, y, count); }
     }
 
+    fn update_meter(&mut self) {
+        let now = Instant::now();
+        let frames = screen::presented();
+        let fps = meter_line(frames.saturating_sub(self.meter_frames), now.duration_since(self.meter_tick).as_secs_f64(),
+            text(self.ui.locale(), self.active_driver.key()), text(self.ui.locale(), "gpu_still"));
+        let height = self.screen.as_ref().map_or(0, |s| s.config.height);
+        let scale = self.scale();
+        screen::meter(&mut self.atlas, &fps, scale, height);
+        self.meter_frames = frames;
+        self.meter_tick = now;
+    }
+
     fn share_logs(&self) {
         let mut about = format!("Harmou {}\n", self.ui.version);
         if let Some(p) = android::phone() { about += &format!("{}, Android {} (SDK {})\n", p.model, p.android, p.sdk); }
         for c in &self.ui.checks { about += &format!("{}: {} ({:?}, {})\n", c.title, c.value, c.level, c.note); }
-        about += &format!("firmware: {:?}\nfree: {:?}\n", self.ui.firmware, self.free());
+        about += &format!("firmware: {:?}\nfree: {:?}\nguest driver: {:?}\nnext driver: {:?}\n",
+            self.ui.firmware, self.free(), self.active_driver, self.ui.graphics.effective());
         let (data, guest, running, title) = (self.data.clone(), self.harmony(), self.runs, text(self.ui.locale(), "share_logs"));
         std::thread::spawn(move || {
             let mut files = vec![("device.txt", about.into_bytes())];
@@ -278,15 +326,19 @@ impl App {
             }
             Event::Language(l) => { let _ = match l { Some(l) => fs::write(self.data.join("language"), l.tag()), None => fs::remove_file(self.data.join("language")) }; }
             Event::SetupDone => { let _ = File::create(self.data.join("setup_done")); }
-            Event::TestHarker => self.test_harker(),
+            Event::TestHarker => { if !self.runs { self.test_harker(); } },
             Event::Start => self.start(),
             Event::Enter => {
                 self.show_harmony(true);
                 #[cfg(feature = "emulator")]
-                if android::compositor_test_requested() && self.live {
+                if android::compositor_test_requested() && self.live && !screen::cached_frame() {
                     if let Some(size) = self.screen.as_ref().map(|s| s.window.inner_size()) {
                         match screen::test_pattern(size.width, size.height) {
-                            Ok(()) => log::info!("compositor test submitted"),
+                            Ok(()) => {
+                                self.active_driver = Driver::Turnip;
+                                self.ui.graphics.meter = true;
+                                log::info!("compositor test submitted");
+                            }
                             Err(e) => log::error!("compositor test failed: {e}"),
                         }
                     }
@@ -294,6 +346,20 @@ impl App {
             }
             Event::StopBoot => self.stop.store(true, Relaxed),
             Event::ShareLogs => self.share_logs(),
+            Event::ImportDriver => { if !self.ui.graphics.importing { android::pick_driver(); } }
+            Event::SelectDriver(driver) => {
+                if self.ui.graphics.available(driver) {
+                    self.ui.graphics.selected = driver;
+                    let _ = fs::write(self.data.join("gpu-driver"), driver.key());
+                    self.ui.graphics.message = Some("gpu_next_start");
+                    self.ui.show(harmou::ui::Screen::Main(2));
+                }
+            }
+            Event::ToggleMeter => {
+                self.ui.graphics.meter = !self.ui.graphics.meter;
+                let mark = self.data.join("gpu-meter");
+                if self.ui.graphics.meter { let _ = File::create(mark); } else { let _ = fs::remove_file(mark); }
+            }
         }
     }
 
@@ -305,7 +371,11 @@ impl App {
         (s.config.width, s.config.height) = (w.max(1), h.max(1));
         // Reconfiguring the UI swapchain disconnects its native buffer queue.
         // Keep it attached while the guest's SurfaceControl children are on screen.
-        if !self.live { s.surface.configure(&r.device, &s.config); }
+        let dimensions = (s.config.width, s.config.height);
+        if !self.live && s.configured != Some(dimensions) {
+            s.surface.configure(&r.device, &s.config);
+            s.configured = Some(dimensions);
+        }
         let k = s.window.scale_factor() as f32;
         (self.ui.w, self.ui.h) = (w as f32 / k, h as f32 / k);
         self.bars = 0;
@@ -341,7 +411,7 @@ impl App {
         let mut config = surface.get_default_config(adapter, size.width.max(1), size.height.max(1)).ok_or("the surface does not fit the graphics")?;
         config.format = caps.formats.iter().copied().find(|f| !f.has_srgb_suffix()).unwrap_or(caps.formats[0]);
         config.present_mode = wgpu::PresentMode::Fifo;
-        self.screen = Some(Screen { window, surface, config });
+        self.screen = Some(Screen { window, surface, config, configured: None });
         self.resize(size.width, size.height);
         Ok(())
     }
@@ -392,23 +462,47 @@ impl ApplicationHandler<News> for App {
         self.ui.phone = Locale::from_android_tags(android::languages().unwrap_or_default().split(','));
         if self.device.is_none() { self.find(); self.self_test(); }
         self.check();
-        if self.live { self.show_harmony(true); }
+        self.window_flags();
         self.redraw();
     }
 
     // Android takes the window away when the app goes to the background.
-    fn suspended(&mut self, _: &ActiveEventLoop) { screen::set_window(None); self.screen = None; }
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.release_fingers();
+        screen::set_window(None);
+        self.live = false;
+        self.screen = None;
+    }
 
     fn user_event(&mut self, _: &ActiveEventLoop, news: News) {
         match news {
-            News::Picked => if let Some(uri) = android::picked() {
-                if !matches!(self.ui.firmware, Firmware::Installing(_)) {
+            News::Picked => if let Some((is_driver, uri)) = android::picked() {
+                if is_driver {
+                    self.ui.graphics.importing = true;
+                    self.ui.graphics.message = None;
+                    let (news, data, gpu) = (self.news.clone(), self.data.clone(), self.ui.graphics.hardware);
+                    std::thread::spawn(move || {
+                        let result = android::open_uri(&uri).ok_or_else(|| io::Error::other("cannot open GPU driver"))
+                            .and_then(|file| graphics::import(file, &data, gpu));
+                        if let Err(e) = &result { log::warn!("GPU driver import: {e}"); }
+                        let _ = news.send_event(News::DriverImported(result.is_ok()));
+                    });
+                } else if !matches!(self.ui.firmware, Firmware::Installing(_)) {
                     self.drop_package();
                     let _ = fs::write(self.data.join("import"), uri);
                     self.ui.firmware = self.judge();
                     if let Firmware::Failed(_) = self.ui.firmware { let _ = fs::remove_file(self.data.join("import")); }
                 }
             },
+            News::DriverImported(ok) => {
+                self.ui.graphics.importing = false;
+                self.ui.graphics.imported = graphics::has_import(&self.data, self.ui.graphics.hardware);
+                self.ui.graphics.message = Some(if ok { "gpu_import_ok" } else { "gpu_import_error" });
+                if ok {
+                    self.ui.graphics.selected = Driver::Imported;
+                    let _ = fs::write(self.data.join("gpu-driver"), Driver::Imported.key());
+                }
+            }
             News::Progress(f) => if let Firmware::Installing(_) = self.ui.firmware { self.ui.firmware = Firmware::Installing(f); },
             News::Installed(r) => {
                 self.activity.set_window_flags(WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON);
@@ -422,6 +516,8 @@ impl ApplicationHandler<News> for App {
             News::Line(l) => if let Some(b) = &mut self.ui.boot { b.level = (b.level + 0.15).min(0.9); b.line = l; },
             News::Way(stage, level, event) => if let Some(b) = self.ui.boot.as_mut().filter(|b| level > b.level) {
                 log::info!("HarmonyOS: {event}");
+                self.last_milestone = Instant::now();
+                self.ui.boot_waiting = false;
                 (b.stage, b.level, b.line) = (stage, level, event.into());
             },
             News::Shown => if let Some(b) = &mut self.ui.boot {
@@ -462,7 +558,13 @@ impl ApplicationHandler<News> for App {
                     self.ui.boot = Some(Boot { title: "boot_title", stage: "b_screen", level: 0.5, line: String::new(), end: None, shown: false });
                     let _ = self.news.send_event(News::Shown);
                 }
-                if moving { self.redraw(); }
+                if self.runs && !self.ui.boot_waiting && self.last_milestone.elapsed() >= Duration::from_secs(45)
+                    && self.ui.boot.as_ref().is_some_and(|b| b.level < 1.0 && b.end.is_none())
+                {
+                    self.ui.boot_waiting = true;
+                    moving = true;
+                }
+                if moving && !self.live { self.redraw(); }
                 return;
             }
             WindowEvent::Touch(t) if self.live => { self.finger(t.id, t.phase, t.location.x as i32, t.location.y as i32); return; }
@@ -490,14 +592,22 @@ impl ApplicationHandler<News> for App {
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
         if !matches!(cause, StartCause::ResumeTimeReached { .. }) { return; }
-        if let Firmware::Downloading { .. } = self.ui.firmware { self.look_at_download(); self.redraw(); }
-        self.poll = Instant::now() + Duration::from_millis(700);
+        if self.live && self.ui.graphics.meter && self.meter_tick.elapsed() >= Duration::from_secs(1) { self.update_meter(); }
+        if Instant::now() >= self.poll {
+            if let Firmware::Downloading { .. } = self.ui.firmware { self.look_at_download(); self.redraw(); }
+            self.poll = Instant::now() + Duration::from_millis(700);
+        }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         // Nothing runs while nothing moves. Only a download is asked for now and then, and only while it can be seen.
         let watch = self.screen.is_some() && matches!(self.ui.firmware, Firmware::Downloading { .. });
-        el.set_control_flow(if watch { ControlFlow::WaitUntil(self.poll) } else { ControlFlow::Wait });
+        let mut next = watch.then_some(self.poll);
+        if self.live && self.ui.graphics.meter {
+            let meter = self.meter_tick + Duration::from_secs(1);
+            next = Some(next.map_or(meter, |alarm| alarm.min(meter)));
+        }
+        el.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
@@ -549,6 +659,10 @@ fn android_main(activity: AndroidApp) {
     let mut ui = Ui::new(data.join("setup_done").exists());
     let (name, code) = android::version().unwrap_or_default();
     ui.version = format!("{name} (r{code})");
+    ui.graphics.meter = data.join("gpu-meter").exists();
+    if let Ok(mode) = fs::read_to_string(data.join("gpu-driver")) {
+        ui.graphics.selected = Driver::ALL.into_iter().find(|driver| driver.key() == mode).unwrap_or_default();
+    }
     ui.chosen = fs::read_to_string(data.join("language")).ok().map(|t| Locale::from_android_tags([t.as_str()]));
     log::info!("Harmou {}", ui.version);
     let mut app = App {
@@ -556,6 +670,7 @@ fn android_main(activity: AndroidApp) {
         atlas: Atlas::new(), instance: None, adapter: None, renderer: None, screen: None, device: None,
         last: Instant::now(), bars: 0, download: None, poll: Instant::now(), stop: Arc::new(AtomicBool::new(false)),
         input: Arc::default(), runs: false, live: false, fingers: [None; 10],
+        active_driver: Driver::Auto, last_milestone: Instant::now(), meter_tick: Instant::now(), meter_frames: 0,
     };
     if let Err(e) = event_loop.run_app(&mut app) { log::error!("{e}"); }
 }

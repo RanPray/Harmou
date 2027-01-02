@@ -1,5 +1,6 @@
 //! Screens, layout, touch and motion, in dp. The layout follows Androi's app, and springs, scrolling and touch are
 //! adapted from it (GPL-3.0). The look is Harmou's: solid red, cream, and liquid that moves with the real state.
+use crate::graphics::{Driver, Settings as Graphics};
 use crate::atlas::{Atlas, Weight::{self, *}};
 use crate::gfx::Quad;
 use crate::locale::Locale;
@@ -71,10 +72,10 @@ pub struct Check { pub icon: &'static str, pub title: &'static str, pub value: S
 
 /// What the app around the UI has to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Event { Recheck, Download, Cancel, Import, Prepare, Remove, Source, Language(Option<Locale>), SetupDone, StorageSettings, TestHarker, Start, StopBoot, ShareLogs, Enter }
+pub enum Event { Recheck, Download, Cancel, Import, Prepare, Remove, Source, Language(Option<Locale>), SetupDone, StorageSettings, TestHarker, Start, StopBoot, ShareLogs, Enter, SelectDriver(Driver), ImportDriver, ToggleMeter }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Screen { Setup(u8), Main(u8), Language, Boot }
+pub enum Screen { Setup(u8), Main(u8), Language, Boot, Drivers }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action { Go(Screen), Back, Tell(Event), AskRemove, CloseSheet, Nothing }
@@ -261,6 +262,8 @@ pub struct Ui {
     pub free: Option<u64>,
     pub boot: Option<Boot>,
     pub version: String,
+    pub graphics: Graphics,
+    pub boot_waiting: bool,
     /// The phone's language, and the one chosen in Settings.
     pub phone: Locale,
     pub chosen: Option<Locale>,
@@ -283,7 +286,7 @@ pub struct Ui {
     /// The red of the start, which grows out of the button that was pressed.
     flood: Spring,
     source: (f32, f32),
-    scroll: [Scroll; 6],
+    scroll: [Scroll; 7],
     hits: Vec<Hit>,
     touch: Option<Touch>,
     events: Vec<Event>,
@@ -300,6 +303,8 @@ impl Ui {
             free: None,
             boot: None,
             version: String::new(),
+            graphics: Graphics::default(),
+            boot_waiting: false,
             phone: Locale::English,
             chosen: None,
             motion: true,
@@ -318,7 +323,7 @@ impl Ui {
             time: 0.0,
             flood: Spring::new(0.0, 0.9, 0.55),
             source: (0.0, 0.0),
-            scroll: [Scroll::default(); 6],
+            scroll: [Scroll::default(); 7],
             hits: vec![],
             touch: None,
             events: vec![],
@@ -333,8 +338,8 @@ impl Ui {
         self.way = match (self.screen, to) {
             (Screen::Setup(a), Screen::Setup(b)) => if b > a { 1.0 } else { -1.0 },
             (_, Screen::Boot) => { self.source = self.finger; self.time = 0.0; 0.0 }
-            (_, Screen::Language) => 1.0,
-            (Screen::Language, _) => -1.0,
+            (_, Screen::Language | Screen::Drivers) => 1.0,
+            (Screen::Language | Screen::Drivers, _) => -1.0,
             _ => 0.0,
         };
         if let Screen::Main(n) = to { self.tab.target = n as f32; }
@@ -349,9 +354,9 @@ impl Ui {
         match self.screen {
             Screen::Setup(n) if n > 0 => self.show(Screen::Setup(n - 1)),
             Screen::Main(n) if n > 0 => self.show(Screen::Main(0)),
-            Screen::Language => self.show(Screen::Main(2)),
+            Screen::Language | Screen::Drivers => self.show(Screen::Main(2)),
             // HarmonyOS goes on behind other apps; its button stops it.
-            Screen::Boot if self.boot.as_ref().is_some_and(|b| b.title == "boot_title" && b.end.is_none()) => return false,
+            Screen::Boot if self.boot.as_ref().is_some_and(|b| b.title == "boot_title" && b.end.is_none()) => self.show(Screen::Main(0)),
             Screen::Boot => { self.events.push(Event::StopBoot); self.boot = None; self.show(Screen::Main(2)); }
             _ => return false,
         }
@@ -465,6 +470,7 @@ impl Ui {
             Screen::Main(_) => self.settings(d),
             Screen::Language => self.language(d),
             Screen::Boot => self.boot(d),
+            Screen::Drivers => self.drivers(d),
         }
     }
 
@@ -724,7 +730,7 @@ impl Ui {
         d.icon("harmou", cx - 29.0, y + 27.0, 58.0, rgba(RED, 1.0));
         let title = d.t(match b.end { Some(Err(())) => "boot_fail", _ => b.title });
         d.center(cx, y + 178.0, 25.0, Black, cream(1.0), title, w);
-        let stage = d.t(b.stage);
+        let stage = d.t(if self.boot_waiting && b.level < 1.0 && b.end.is_none() { "boot_waiting" } else { b.stage });
         d.center(cx, y + 214.0, 15.5, Medium, cream(0.9), stage, w);
         if b.end.is_none() { d.center(cx, y + 246.0, 46.0, Black, cream(1.0), &format!("{:.0}%", (b.level * 100.0).floor()), w); }
         let lines = d.lines(12.5, Medium, &b.line, w);
@@ -736,8 +742,9 @@ impl Ui {
             (16.0, by, close, if b.end.is_some() { Action::Back } else { Action::Tell(Event::StopBoot) }),
             (28.0 + half, by, d.t("share_logs"), Action::Tell(Event::ShareLogs)),
         ];
-        if b.shown && b.end.is_none() {
-            buttons.push((16.0, by - 66.0, d.t("open"), Action::Tell(Event::Enter)));
+        if b.end.is_none() && b.title == "boot_title" {
+            if b.shown { buttons.push((16.0, by - 66.0, d.t("open"), Action::Tell(Event::Enter))); }
+            buttons.push((28.0 + half, by - 66.0, d.t("settings"), Action::Go(Screen::Main(2))));
         }
         for (x, by, label, a) in buttons {
             let p = self.pressing(a);
@@ -801,13 +808,24 @@ impl Ui {
             ("hard-drive", room, free, tell(Event::StorageSettings)),
             ("languages", language, now, Action::Go(Screen::Language)),
         ]);
+        let y = self.group(d, y, "GPU", &[
+            ("monitor-smartphone", d.t("gpu_renderer"), "GPU".into(), Action::Go(Screen::Drivers)),
+            ("cpu", d.t("gpu_driver"), d.t(self.graphics.selected.key()).into(), Action::Go(Screen::Drivers)),
+            ("download", d.t("gpu_import"), d.t(if self.graphics.importing { "gpu_importing" } else if self.graphics.imported { "gpu_imported" } else { "gpu_none" }).into(), tell(Event::ImportDriver)),
+        ]);
+        if let Some(message) = self.graphics.message {
+            d.fit(28.0, y - 15.0, 13.0, Medium, rgba(MUTED, 1.0), d.t(message), self.w - 56.0);
+        }
+        let y = self.group(d, y + if self.graphics.message.is_some() { 10.0 } else { 0.0 }, d.t("gpu_display"), &[
+            ("monitor-smartphone", d.t("gpu_meter"), d.t(if self.graphics.meter { "gpu_on" } else { "gpu_off" }).into(), tell(Event::ToggleMeter)),
+        ]);
         let (title, import, remove, state) = (d.t("firmware"), d.t("import"), d.t("remove"), d.t(self.firmware.title()));
         let mut rows = vec![("file-up", import, String::new(), tell(Event::Import))];
         if self.firmware != Firmware::None { rows.push(("trash-2", remove, state.into(), Action::AskRemove)); }
         let y = self.group(d, y, title, &rows);
         let (title, again, code, logs, test) = (d.t("help"), d.t("setup_again"), d.t("source_code"), d.t("share_logs"), d.t("harker_test"));
         let mut rows = vec![("scroll-text", logs, String::new(), tell(Event::ShareLogs))];
-        if self.firmware == Firmware::Installed { rows.insert(0, ("terminal", test, String::new(), tell(Event::TestHarker))); }
+        if self.firmware == Firmware::Installed && !self.boot.as_ref().is_some_and(|b| b.title == "boot_title" && b.end.is_none()) { rows.insert(0, ("terminal", test, String::new(), tell(Event::TestHarker))); }
         rows.extend([
             ("refresh-cw", again, String::new(), Action::Go(Screen::Setup(0))),
             ("github", code, "GitHub".into(), tell(Event::Source)),
@@ -816,6 +834,29 @@ impl Ui {
         let version = format!("Harmou {} · AGPL-3.0", self.version);
         d.center(self.w / 2.0, y, 12.5, Medium, rgba(MUTED, 1.0), &version, self.w);
         self.scroll[2].max = y + 34.0 + self.scroll[2].y - (self.h - self.bottom - BAR - 24.0);
+    }
+
+    fn drivers(&mut self, d: &mut Draw) {
+        let y = self.top + 12.0 - self.scroll[6].y;
+        self.button(d, 16.0, y, 110.0, 42.0, Some("chevron-left"), d.t("back"), Kind::Soft, Action::Back);
+        d.text(24.0, y + 58.0, 30.0, Black, rgba(INK, 1.0), d.t("gpu_driver"));
+        d.text(28.0, y + 109.0, 13.0, Bold, rgba(MUTED, 1.0), d.t("gpu_renderer"));
+        let half = (self.w - 44.0) / 2.0;
+        self.button(d, 16.0, y + 133.0, half, 42.0, None, "GPU", Kind::Primary, Action::Nothing);
+        self.button(d, 28.0 + half, y + 133.0, half, 42.0, None, "CPU", Kind::Off, Action::Nothing);
+        d.text(28.0, y + 188.0, 12.5, Medium, rgba(MUTED, 1.0), d.t("gpu_cpu_unavailable"));
+        let rows: Vec<_> = Driver::ALL.into_iter().map(|driver| {
+            let available = self.graphics.available(driver);
+            let detail = if !available { "gpu_unavailable" }
+                else if self.graphics.selected == driver { "gpu_selected" }
+                else { "gpu_available" };
+            ("cpu", d.t(driver.key()), d.t(detail).into(), if available { Action::Tell(Event::SelectDriver(driver)) } else { Action::Nothing })
+        }).collect();
+        let end = self.group(d, y + 215.0, d.t("gpu_driver"), &rows);
+        for (index, line) in d.lines(14.0, Medium, d.t("gpu_system_note"), self.w - 56.0).iter().enumerate() {
+            d.text(28.0, end + 18.0 * index as f32, 14.0, Medium, rgba(MUTED, 1.0), line);
+        }
+        self.scroll[6].max = end + 90.0 + self.scroll[6].y - (self.h - self.bottom);
     }
 
     fn language(&mut self, d: &mut Draw) {
@@ -915,7 +956,7 @@ impl Ui {
 }
 
 /// Each page's place in `Ui::scroll`.
-fn slot(s: Screen) -> usize { match s { Screen::Main(n) => n.min(2) as usize, Screen::Setup(_) => 3, Screen::Language => 4, Screen::Boot => 5 } }
+fn slot(s: Screen) -> usize { match s { Screen::Main(n) => n.min(2) as usize, Screen::Setup(_) => 3, Screen::Language => 4, Screen::Boot => 5, Screen::Drivers => 6 } }
 
 #[cfg(test)]
 mod tests {

@@ -43,6 +43,9 @@ fn lay(dir: &Path, version: &str) -> io::Result<()> {
             }
         }
     }
+    for name in ["vulkan.tu.so", "vulkan.mali.so", "vulkan.mali.jm.so"] {
+        let _ = fs::remove_file(vendor.join("passthrough").join(format!("{name}.bundled")));
+    }
     let mut tar = Command::new("/system/bin/tar").args(["-x", "-f", "-", "-C"]).arg(&root).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let written = io::Write::write_all(&mut tar.stdin.take().unwrap(), &all);
     let end = tar.wait_with_output()?;
@@ -59,14 +62,16 @@ fn lay(dir: &Path, version: &str) -> io::Result<()> {
     fs::write(mark, version)
 }
 
-pub struct Start { pub version: String, pub zone: String, pub size: (u32, u32), pub hz: i32, pub dpi: i32, pub turnip_debug: Option<&'static str> }
+pub struct Start { pub version: String, pub zone: String, pub size: (u32, u32), pub hz: i32, pub dpi: i32, pub turnip_debug: Option<&'static str>, pub gpu: harmou::graphics::Driver, pub driver: harmou::graphics::Driver }
 
 /// Runs it until it ends or `stop` is set.
 pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop: &Arc<AtomicBool>, tell: &dyn Fn(News)) -> io::Result<()> {
     lay(dir, &s.version)?;
+    crate::graphics::select(dir, dir.parent().unwrap_or(dir), s.gpu, s.driver)?;
+    log::info!("Guest Vulkan driver selected: {:?}", s.driver);
     let root = dir.join("root");
     *input.lock().unwrap() = Some(machine::prepare(dir, &Machine { w: s.size.0, h: s.size.1, zone: &s.zone })?);
-    screen::open(&root, s.size.0 as i32, s.size.1 as i32, s.hz, s.dpi)?;
+    let _listener = screen::open(&root, s.size.0 as i32, s.size.1 as i32, s.hz, s.dpi)?;
     let kmsg = dir.join("kmsg.log");
     let _ = fs::remove_file(&kmsg);
     let mut command = harker().ok_or(io::ErrorKind::NotFound)?;

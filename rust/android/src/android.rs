@@ -8,9 +8,10 @@ use std::sync::{Mutex, OnceLock};
 use winit::platform::android::activity::AndroidApp;
 
 static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
-static PICKED: Mutex<Option<String>> = Mutex::new(None);
+static PICKED: Mutex<Option<(bool, String)>> = Mutex::new(None);
 static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 const PICK: i32 = 1;
+const PICK_DRIVER: i32 = 2;
 const FIRMWARE: &str = "firmware.zip";
 
 /// `wake` is called when the file picker has an answer.
@@ -25,7 +26,7 @@ pub fn init(app: &AndroidApp, wake: impl Fn() + Send + Sync + 'static) {
 }
 
 extern "system" fn on_result(mut env: JNIEnv, act: JObject, request: i32, _result: i32, data: JObject) {
-    if request != PICK || data.is_null() { return; }
+    if !matches!(request, PICK | PICK_DRIVER) || data.is_null() { return; }
     let uri = (|| -> Result<String> {
         let uri = env.call_method(&data, "getData", "()Landroid/net/Uri;", &[])?.l()?;
         let resolver = env.call_method(&act, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
@@ -34,12 +35,12 @@ extern "system" fn on_result(mut env: JNIEnv, act: JObject, request: i32, _resul
         text(&mut env, &uri, "toString")
     })();
     match uri {
-        Ok(u) => { *PICKED.lock().unwrap() = Some(u); if let Some(w) = WAKE.get() { w(); } }
+        Ok(u) => { *PICKED.lock().unwrap() = Some((request == PICK_DRIVER, u)); if let Some(w) = WAKE.get() { w(); } }
         Err(e) => { let _ = env.exception_clear(); log::warn!("file picker: {e}"); }
     }
 }
 
-pub fn picked() -> Option<String> { PICKED.lock().unwrap().take() }
+pub fn picked() -> Option<(bool, String)> { PICKED.lock().unwrap().take() }
 
 /// Runs `f` with the activity. A Java exception is logged and becomes None.
 fn with<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T>) -> Option<T> {
@@ -235,13 +236,16 @@ pub fn restart() {
     std::process::exit(0);
 }
 
-pub fn pick_firmware() {
+pub fn pick_firmware() { pick_file(PICK); }
+pub fn pick_driver() { pick_file(PICK_DRIVER); }
+
+fn pick_file(request: i32) {
     with(|env, act| {
         let i = intent(env, "android.intent.action.OPEN_DOCUMENT")?;
         let (category, kind) = (env.new_string("android.intent.category.OPENABLE")?, env.new_string("*/*")?);
         env.call_method(&i, "addCategory", "(Ljava/lang/String;)Landroid/content/Intent;", &[(&category).into()])?;
         env.call_method(&i, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[(&kind).into()])?;
-        env.call_method(act, "startActivityForResult", "(Landroid/content/Intent;I)V", &[(&i).into(), PICK.into()])?;
+        env.call_method(act, "startActivityForResult", "(Landroid/content/Intent;I)V", &[(&i).into(), request.into()])?;
         Ok(())
     });
 }

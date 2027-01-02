@@ -67,19 +67,33 @@ if grep -q "compositor test submitted" <<< "$foreground"; then end "guest opened
 tap $((width * 3 / 4)) $((height - 24 - 74 - 66 + 27))
 wait_for "compositor test submitted"
 shot 14-compositor 2
-image="$out/14-compositor.png"
-read -r pixels_w pixels_h < <(identify -format '%w %h\n' "$image")
-for corner in 0 1 2 3; do
-    x=$((pixels_w * (1 + 2 * (corner % 2)) / 4))
-    y=$((pixels_h * (1 + 2 * (corner / 2)) / 4))
-    # Read a 1 px RGB sample from each quadrant; allow compositor color conversion.
-    channels=$(convert "$image" -crop "1x1+$x+$y" +repage -alpha off -depth 8 rgb:- | od -An -tu1)
-    read -r r g b <<< "$channels"
-    case "$corner" in
-        0) (( r > 170 && g < 110 && b < 110 )) || end "red quadrant missing: $channels" ;;
-        1) (( r < 110 && g > 150 && b < 110 )) || end "green quadrant missing: $channels" ;;
-        2) (( r < 110 && g < 110 && b > 170 )) || end "blue quadrant missing: $channels" ;;
-        3) (( r > 170 && g > 150 && b < 110 )) || end "yellow quadrant missing: $channels" ;;
-    esac
+adb shell input keyevent KEYCODE_BACK
+wait_for "Guest display attached: false"
+shot 15-back-to-harmou
+tap $((width * 3 / 4)) $((height - 24 - 74 - 66 + 27))
+shot 16-compositor-reentered 3
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+adb shell am start -W -n "$app/.HarmouActivity"
+shot 17-resumed-controls 4
+tap $((width * 3 / 4)) $((height - 24 - 74 - 66 + 27))
+shot 18-compositor-after-resume 3
+foreground=$(adb logcat -d -s Harmou)
+if [[ $(grep -c "compositor test submitted" <<< "$foreground") != 1 ]]; then end "guest frame was regenerated on reentry"; fi
+for image in "$out/14-compositor.png" "$out/16-compositor-reentered.png" "$out/18-compositor-after-resume.png"; do
+    read -r pixels_w pixels_h < <(identify -format '%w %h\n' "$image")
+    for corner in 0 1 2 3; do
+        x=$((pixels_w * (1 + 2 * (corner % 2)) / 4))
+        y=$((pixels_h * (1 + 2 * (corner / 2)) / 4))
+        # Read a 1 px RGB sample from each quadrant; allow compositor color conversion.
+        channels=$(convert "$image" -crop "1x1+$x+$y" +repage -alpha off -depth 8 rgb:- | od -An -tu1)
+        read -r r g b <<< "$channels"
+        case "$corner" in
+            0) (( r > 170 && g < 110 && b < 110 )) || end "red quadrant missing: $channels" ;;
+            1) (( r < 110 && g > 150 && b < 110 )) || end "green quadrant missing: $channels" ;;
+            2) (( r < 110 && g < 110 && b > 170 )) || end "blue quadrant missing: $channels" ;;
+            3) (( r > 170 && g > 150 && b < 110 )) || end "yellow quadrant missing: $channels" ;;
+        esac
+    done
 done
-echo "Android compositor: all four quadrants visible"
+echo "Android compositor: all four quadrants visible before and after reentry"

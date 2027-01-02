@@ -1,6 +1,7 @@
 //! HarmonyOS' screen on Android: gives its programs memory for their pictures and hands these to Android's compositor, which
 //! puts the layers together without a copy. The other side is `rust/drivers`. Uses Android's own functions of libandroid and
 //! libnativewindow (Android 10 and later).
+use harmou::atlas::{Atlas, Weight, SIZE};
 use link::{format, what, Head, Layer, Message, LAYERS, SOCKET};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void};
@@ -67,7 +68,7 @@ unsafe impl Send for Surface {}
 unsafe impl Sync for Surface {}
 impl Drop for Surface { fn drop(&mut self) { unsafe { ASurfaceControl_release(self.0) } } }
 
-struct Window { root: Surface, layers: Vec<Arc<Surface>>, shown: [Option<Arc<Buffer>>; LAYERS], visible: [bool; LAYERS], native: Raw }
+struct Window { root: Surface, layers: Vec<Arc<Surface>>, shown: [Option<Arc<Buffer>>; LAYERS], visible: [bool; LAYERS], meter: Option<(Surface, Buffer)>, native: Raw }
 unsafe impl Send for Window {}
 impl Drop for Window {
     fn drop(&mut self) {
@@ -84,13 +85,15 @@ impl Drop for Window {
 struct Frame {
     layers: Vec<Layer>,
     fences: Vec<OwnedFd>,
+    buffers: HashMap<u64, Arc<Buffer>>,
 }
 
 #[derive(Default)]
 struct Screen {
     pictures: Mutex<HashMap<u64, Arc<Buffer>>>,
     window: Mutex<Option<Window>>,
-    last: Mutex<Option<Frame>>,
+    last: Mutex<Option<Arc<Frame>>>,
+    presented: AtomicU64,
     size: Mutex<Head>,
     display: Mutex<Option<Arc<OwnedFd>>>,
     count: AtomicU64,
@@ -101,11 +104,26 @@ fn screen() -> &'static Screen { SCREEN.get_or_init(Screen::default) }
 
 /// How many pictures HarmonyOS has shown.
 pub fn count() -> u64 { screen().count.load(Relaxed) }
+pub fn presented() -> u64 { screen().presented.load(Relaxed) }
+
+pub struct Listener(Arc<OwnedFd>);
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        unsafe { libc::shutdown(self.0.as_raw_fd(), libc::SHUT_RDWR); }
+        if let Some(display) = screen().display.lock().unwrap().take() {
+            unsafe { libc::shutdown(display.as_raw_fd(), libc::SHUT_RDWR); }
+        }
+        *screen().last.lock().unwrap() = None;
+        screen().pictures.lock().unwrap().clear();
+    }
+}
 
 /// Listens for HarmonyOS, whose "/" is `root`. The size is that of its screen for as long as it runs.
-pub fn open(root: &Path, w: i32, h: i32, hz: i32, dpi: i32) -> std::io::Result<()> {
+pub fn open(root: &Path, w: i32, h: i32, hz: i32, dpi: i32) -> std::io::Result<Listener> {
     *screen().size.lock().unwrap() = Head { what: what::HELLO, n: 1, w, h, hz, dpi, ..Default::default() };
     screen().count.store(0, Relaxed);
+    screen().presented.store(0, Relaxed);
     screen().received.store(0, Relaxed);
     *screen().last.lock().unwrap() = None;
     let path = root.join(&SOCKET[1..]);
@@ -124,18 +142,20 @@ pub fn open(root: &Path, w: i32, h: i32, hz: i32, dpi: i32) -> std::io::Result<(
         if libc::bind(fd, (&a as *const libc::sockaddr_un).cast(), size_of::<libc::sockaddr_un>() as u32) != 0 || libc::listen(fd, 64) != 0 { return Err(std::io::Error::last_os_error()); }
         s
     };
+    let s = Arc::new(s);
+    let server = s.clone();
     std::thread::spawn(move || loop {
-        let fd = unsafe { libc::accept4(s.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC) };
+        let fd = unsafe { libc::accept4(server.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC) };
         if fd < 0 {
             let e = std::io::Error::last_os_error();
             if e.kind() == std::io::ErrorKind::Interrupted { continue; }
-            log::warn!("screen: {e}");
+            if e.raw_os_error() != Some(libc::EINVAL) { log::warn!("screen: {e}"); }
             break;
         }
         let c = Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
         std::thread::spawn(move || serve(c));
     });
-    Ok(())
+    Ok(Listener(s))
 }
 
 fn serve(c: Arc<OwnedFd>) {
@@ -231,15 +251,18 @@ pub fn set_window(native: Option<Raw>) -> bool {
         ASurfaceTransaction_setVisibility(t, root.0, 1);
         ASurfaceTransaction_apply(t);
         ASurfaceTransaction_delete(t);
-        Some(Window { root, layers, shown: [const { None }; LAYERS], visible: [false; LAYERS], native })
+        Some(Window { root, layers, shown: [const { None }; LAYERS], visible: [false; LAYERS], meter: None, native })
     });
     if let Some(w) = w.as_mut() {
-        if let Some(frame) = s.last.lock().unwrap().take() {
-            put(w, &frame.layers, &frame.fences, None);
+        if let Some(frame) = s.last.lock().unwrap().clone() {
+            put(w, &frame.layers, &frame.fences, Some(&frame.buffers), None);
         }
     }
     w.is_some()
 }
+
+#[cfg(feature = "emulator")]
+pub fn cached_frame() -> bool { screen().last.lock().unwrap().is_some() }
 
 struct Flight {
     display: Option<(Arc<OwnedFd>, u64)>,
@@ -257,7 +280,7 @@ extern "C" fn complete(flight: Raw, stats: Raw) {
         let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         unsafe { libc::poll(&mut p, 1, 100); }
     }
-    if let Some((d, n)) = &f.display { shown(d, *n); }
+    if let Some((d, n)) = &f.display { screen().presented.fetch_add(1, Relaxed); shown(d, *n); }
 }
 
 fn release_fences(stats: Raw, before: &[(Arc<Surface>, Arc<Buffer>)]) -> Vec<OwnedFd> {
@@ -327,40 +350,119 @@ fn sample_boot_pixels(layers: &[Layer], fds: &[OwnedFd], number: u64) {
 fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
     let s = screen();
     let layers = &m.layers[..m.head.n as usize];
-    let buffers = {
+    let buffers: HashMap<_, _> = {
         let pictures = s.pictures.lock().unwrap();
-        layers.iter().filter(|l| l.to.w > 0 && l.to.h > 0 && pictures.contains_key(&l.memory)).count()
+        layers.iter().filter_map(|layer| {
+            if layer.to.w <= 0 || layer.to.h <= 0 { return None; }
+            Some((layer.memory, pictures.get(&layer.memory)?.clone()))
+        }).collect()
     };
+    let has_buffers = !buffers.is_empty();
     let received = s.received.fetch_add(1, Relaxed);
     if received < 3 {
-        log::info!("HarmonyOS frame {}: {} layers, {buffers} Android buffers", m.head.number, layers.len());
+        log::info!("HarmonyOS frame {}: {} layers, {} Android buffers", m.head.number, layers.len(), buffers.len());
         for l in layers { log::info!("frame layer: memory={}, format={}, src={:?}, dst={:?}, flags={:#x}", l.memory, l.format, l.from, l.to, l.flags); }
     }
-    if buffers != 0 && s.count.fetch_add(1, Relaxed) == 0 {
+    if has_buffers && s.count.fetch_add(1, Relaxed) == 0 {
         log::info!("the first picture of HarmonyOS with an Android buffer");
     }
-    let mut w = s.window.lock().unwrap();
-    match w.as_mut() {
-        Some(w) => put(w, layers, &fds, Some((c.clone(), m.head.number))),
-        // Nobody looks.
-        None => {
-            drop(w);
-            if received < 3 { sample_boot_pixels(layers, &fds, m.head.number); }
-            let mut window = s.window.lock().unwrap();
-            if let Some(w) = window.as_mut() {
-                put(w, layers, &fds, Some((c.clone(), m.head.number)));
-            } else {
-                *s.last.lock().unwrap() = Some(Frame { layers: layers.to_vec(), fences: fds });
-                drop(window);
-                std::thread::sleep(Duration::from_millis(15));
-                shown(c, m.head.number);
-            }
-        }
+    let frame = Arc::new(Frame { layers: layers.to_vec(), fences: fds, buffers });
+    // Hold the last frame across Back, window replacement, and the guest going idle.
+    let mut window = s.window.lock().unwrap();
+    if window.is_none() && received < 3 {
+        drop(window);
+        sample_boot_pixels(layers, &frame.fences, m.head.number);
+        window = s.window.lock().unwrap();
+    }
+    if has_buffers { *s.last.lock().unwrap() = Some(frame.clone()); }
+    if let Some(w) = window.as_mut() {
+        put(w, &frame.layers, &frame.fences, Some(&frame.buffers), Some((c.clone(), m.head.number)));
+    } else {
+        drop(window);
+        std::thread::sleep(Duration::from_millis(15));
+        shown(c, m.head.number);
     }
 }
 
-fn put(w: &mut Window, layers: &[Layer], fds: &[OwnedFd], display: Option<(Arc<OwnedFd>, u64)>) {
-    let pictures = screen().pictures.lock().unwrap();
+pub fn meter(atlas: &mut Atlas, text: &str, scale: f32, height: u32) {
+    let mut window = screen().window.lock().unwrap();
+    let Some(w) = window.as_mut() else { return };
+    if text.is_empty() {
+        if let Some((surface, _)) = w.meter.take() {
+            unsafe {
+                let t = ASurfaceTransaction_create();
+                ASurfaceTransaction_reparent(t, surface.0, std::ptr::null_mut());
+                ASurfaceTransaction_apply(t);
+                ASurfaceTransaction_delete(t);
+            }
+        }
+        return;
+    }
+    let px = (11.0 * scale).round();
+    let pad = (8.0 * scale).round();
+    let width = (atlas.measure(Weight::Medium, px, text) + 2.0 * pad).ceil() as u32;
+    let high = (17.0 * scale).ceil() as u32;
+    let glyphs = atlas.layout(Weight::Medium, px, text, pad, 2.0 * scale);
+    let mut d = Description { w: width, h: high, layers: 1, format: 1, usage: 0x30 | 0x800, ..Default::default() };
+    let mut raw = std::ptr::null_mut();
+    let mut bits: Raw = std::ptr::null_mut();
+    unsafe {
+        if AHardwareBuffer_allocate(&d, &mut raw) != 0 { return; }
+        let buffer = Buffer(raw);
+        AHardwareBuffer_describe(raw, &mut d);
+        if AHardwareBuffer_lock(raw, 0x30, -1, std::ptr::null(), &mut bits) != 0 { return; }
+        let image = std::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), (d.stride * high) as usize);
+        image.fill([0; 4]);
+        let radius = high as f32 / 2.0;
+        for y in 0..high {
+            for x in 0..width {
+                let edge = (x as f32 + 0.5).min(width as f32 - x as f32 - 0.5);
+                if (radius - edge).max(0.0).hypot(y as f32 + 0.5 - radius) <= radius {
+                    image[(y * d.stride + x) as usize][3] = 0x8c;
+                }
+            }
+        }
+        for ([x, y, gw, gh], [u, v, _, _]) in glyphs {
+            let (sx, sy) = ((u * SIZE as f32).round() as usize, (v * SIZE as f32).round() as usize);
+            for dy in 0..gh as usize {
+                for dx in 0..gw as usize {
+                    let tx = x as i32 + dx as i32;
+                    let ty = y as i32 + dy as i32;
+                    if tx < 0 || ty < 0 || tx >= width as i32 || ty >= high as i32 { continue; }
+                    let coverage = atlas.data[(sy + dy) * SIZE as usize + sx + dx];
+                    image[ty as usize * d.stride as usize + tx as usize] =
+                        [coverage, coverage, coverage, 0x8c + ((255 - 0x8c) * coverage as u16 / 255) as u8];
+                }
+            }
+        }
+        let mut fence = -1;
+        if AHardwareBuffer_unlock(raw, &mut fence) != 0 { return; }
+        let surface = if let Some((surface, _)) = w.meter.as_ref() { surface.0 } else {
+            ASurfaceControl_create(w.root.0, c"Harmou FPS".as_ptr())
+        };
+        if surface.is_null() {
+            if fence >= 0 { libc::close(fence); }
+            return;
+        }
+        let x = (24.0 * scale).round() as i32;
+        let y = height.saturating_sub(((9.0 * scale).round() as u32) + high) as i32;
+        let from = Area { left: 0, top: 0, right: width as i32, bottom: high as i32 };
+        let to = Area { left: x, top: y, right: x + width as i32, bottom: y + high as i32 };
+        let t = ASurfaceTransaction_create();
+        ASurfaceTransaction_setZOrder(t, surface, LAYERS as i32 + 1);
+        ASurfaceTransaction_setVisibility(t, surface, 1);
+        ASurfaceTransaction_setBuffer(t, surface, raw, fence);
+        ASurfaceTransaction_setGeometry(t, surface, &from, &to, 0);
+        ASurfaceTransaction_setBufferTransparency(t, surface, 1);
+        ASurfaceTransaction_apply(t);
+        ASurfaceTransaction_delete(t);
+        if let Some((_, old)) = w.meter.as_mut() { *old = buffer; } else { w.meter = Some((Surface(surface), buffer)); }
+    }
+}
+
+fn put(w: &mut Window, layers: &[Layer], fds: &[OwnedFd], cached: Option<&HashMap<u64, Arc<Buffer>>>, display: Option<(Arc<OwnedFd>, u64)>) {
+    let pictures = cached.is_none().then(|| screen().pictures.lock().unwrap());
+    let pictures = cached.unwrap_or_else(|| pictures.as_deref().unwrap());
     let mut before = vec![];
     unsafe {
         let t = ASurfaceTransaction_create();
@@ -455,9 +557,13 @@ pub fn test_pattern(width: u32, height: u32) -> std::io::Result<()> {
             check(AHardwareBuffer_unlock(raw, &mut fence))?;
         }
         let fences: Vec<OwnedFd> = (fence >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fence) }).into_iter().collect();
-        screen().pictures.lock().unwrap().insert(id, buffer);
-        put(w, &[Layer { memory: id, to: bounds, from: bounds, alpha: 1.0, flags: 2, fence: if fences.is_empty() { -1 } else { 0 }, ..Default::default() }], &fences, None);
-        screen().pictures.lock().unwrap().remove(&id);
+        let frame = Arc::new(Frame {
+            layers: vec![Layer { memory: id, to: bounds, from: bounds, alpha: 1.0, flags: 2, fence: if fences.is_empty() { -1 } else { 0 }, ..Default::default() }],
+            fences,
+            buffers: HashMap::from([(id, buffer)]),
+        });
+        put(w, &frame.layers, &frame.fences, Some(&frame.buffers), None);
+        *screen().last.lock().unwrap() = Some(frame);
         std::thread::sleep(Duration::from_millis(120));
     }
     Ok(())

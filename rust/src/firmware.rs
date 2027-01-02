@@ -62,8 +62,18 @@ fn version(code: &str) -> String {
     format!("{}.{}.{}.{}", d[1..3].trim_start_matches('0'), &d[3..4], &d[4..5], d[5..].trim_start_matches('0'))
 }
 
-/// Reads the table at the end of the ZIP.
-pub fn look(f: &File) -> io::Result<Pack> {
+struct ZipEntry {
+    name: Vec<u8>,
+    method: u64,
+    flags: u64,
+    crc: u32,
+    body: u64,
+    packed: u64,
+    plain: u64,
+}
+
+/// Reads the selected entries from a ZIP without expanding unrelated files.
+fn zip_entries(f: &File, wanted: impl Fn(&[u8]) -> bool) -> io::Result<Vec<ZipEntry>> {
     let size = f.metadata()?.len();
     let tail = read(f, size.saturating_sub(70_000), size.min(70_000) as usize)?;
     let end = (0..tail.len().saturating_sub(21)).rev()
@@ -79,10 +89,13 @@ pub fn look(f: &File) -> io::Result<Pack> {
     }
     if len > 1 << 20 || count > 1000 || at > size.saturating_sub(len) { return Err(bad("not an update package")); }
     let d = read(f, at, len as usize)?;
-    let (mut p, mut info, mut big) = (0, String::new(), None);
+    let mut p = 0;
+    let mut entries = Vec::new();
     for _ in 0..count {
         if !d.get(p..).is_some_and(|d| d.starts_with(b"PK\x01\x02")) { return Err(bad("a damaged zip")); }
-        let how = num(&d, p + 10, 2)?;
+        let method = num(&d, p + 10, 2)?;
+        let flags = num(&d, p + 8, 2)?;
+        let crc = num(&d, p + 16, 4)? as u32;
         let (mut packed, mut plain, mut place) = (num(&d, p + 20, 4)?, num(&d, p + 24, 4)?, num(&d, p + 42, 4)?);
         let (name_len, extra, comment) = (num(&d, p + 28, 2)? as usize, num(&d, p + 30, 2)? as usize, num(&d, p + 32, 2)? as usize);
         let mut x = p + 46 + name_len;
@@ -96,11 +109,20 @@ pub fn look(f: &File) -> io::Result<Pack> {
             x += 4 + n;
         }
         p = stop + comment;
-        if !matches!(name, b"update.bin" | b"package_info" | b"packageinfo.mbn") { continue; }
+        if !wanted(name) { continue; }
         let h = read(f, place, 30)?;
         if !h.starts_with(b"PK\x03\x04") { return Err(bad("a damaged zip")); }
         let body = place + 30 + num(&h, 26, 2)? + num(&h, 28, 2)?;
         if body.checked_add(packed).is_none_or(|e| e > size) { return Err(bad("the package is cut off")); }
+        entries.push(ZipEntry { name: name.to_vec(), method, flags, crc, body, packed, plain });
+    }
+    Ok(entries)
+}
+
+pub fn look(f: &File) -> io::Result<Pack> {
+    let mut info = String::new();
+    let mut big = None;
+    for ZipEntry { name, method: how, body, packed, plain, .. } in zip_entries(f, |name| matches!(name, b"update.bin" | b"package_info" | b"packageinfo.mbn"))? {
         if name == b"update.bin" {
             if how != 8 { return Err(bad(format!("update.bin is packed in a way not known here ({how})"))); }
             big = Some((body, packed, plain));
@@ -114,6 +136,31 @@ pub fn look(f: &File) -> io::Result<Pack> {
     let (at, packed, size) = big.ok_or_else(|| bad("no update.bin: not a full update package"))?;
     let value = |key: &str| info.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key)).map_or("", |(_, v)| v.trim());
     Ok(Pack { models: value("deviceModel").split(';').map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()).collect(), version: version(value("versionCode")), at, packed, size })
+}
+
+/// Extracts a single named component without trusting ZIP paths or uncompressed sizes.
+pub fn zip_component(file: &File, name: &str, limit: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut matches = zip_entries(file, |entry| entry == name.as_bytes())?;
+    if matches.len() != 1 { return Err(bad(format!("expected one {name}"))); }
+    let entry = matches.pop().unwrap();
+    if entry.plain > limit || entry.packed > limit || entry.flags & 1 != 0 {
+        return Err(bad("unsupported ZIP component"));
+    }
+    let bytes = read(file, entry.body, entry.packed as usize)?;
+    let result = match entry.method {
+        0 => bytes,
+        8 => {
+            let mut decoded = Vec::new();
+            flate2::read::DeflateDecoder::new(bytes.as_slice()).take(limit + 1).read_to_end(&mut decoded)?;
+            decoded
+        }
+        _ => return Err(bad("unsupported ZIP compression")),
+    };
+    let mut crc = flate2::Crc::new();
+    crc.update(&result);
+    if result.len() as u64 != entry.plain || crc.sum() != entry.crc { return Err(bad("ZIP component is damaged")); }
+    Ok(result)
 }
 
 struct Part { name: String, at: u64, size: u64, sum: [u8; 32] }
@@ -242,6 +289,18 @@ pub fn reason(e: &io::Error) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extracts_only_the_named_gpu_library() {
+        let path = std::env::temp_dir().join(format!("harmou-driver-{}.zip", std::process::id()));
+        let zip = crate::logs::zip(&[("nested/vulkan.tu.so", b"driver".to_vec()), ("other.so", b"skip".to_vec())]);
+        std::fs::write(&path, zip).unwrap();
+        let f = File::open(&path).unwrap();
+        assert_eq!(super::zip_component(&f, "vulkan.tu.so", 32).unwrap(), b"driver");
+        assert!(super::zip_component(&f, "vulkan.tu.so", 2).is_err());
+        assert!(super::zip_component(&f, "missing.so", 32).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
     use super::*;
     use flate2::{write::DeflateEncoder, Compression};
     use std::io::Write;
