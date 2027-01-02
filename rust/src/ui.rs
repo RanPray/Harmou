@@ -72,7 +72,7 @@ pub struct Check { pub icon: &'static str, pub title: &'static str, pub value: S
 
 /// What the app around the UI has to do.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Event { Recheck, Download, Cancel, Import, Prepare, Remove, Source, Language(Option<Locale>), SetupDone, StorageSettings, TestHarker, Start, StopBoot, ShareLogs, Enter, SelectDriver(Driver), ImportDriver, ToggleMeter }
+pub enum Event { Recheck, Download, Cancel, Import, Prepare, Remove, Source, Language(Option<Locale>), SetupDone, StorageSettings, TestHarker, Start, StopBoot, ShareLogs, Enter, SelectDriver(Driver), ImportDriver, ToggleMeter, NextRate }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Screen { Setup(u8), Main(u8), Language, Boot, Drivers }
@@ -822,6 +822,7 @@ impl Ui {
         }
         let y = self.group(d, y + if self.graphics.message.is_some() { 10.0 } else { 0.0 }, d.t("gpu_display"), &[
             ("monitor-smartphone", d.t("gpu_meter"), d.t(if self.graphics.meter { "gpu_on" } else { "gpu_off" }).into(), tell(Event::ToggleMeter)),
+            ("refresh-cw", d.t("refresh_rate"), if self.graphics.rate == 0 { format!("{} ({} Hz)", d.t("gpu_auto"), self.graphics.hz()) } else { format!("{} Hz", self.graphics.hz()) }, tell(Event::NextRate)),
         ]);
         let (title, import, remove, state) = (d.t("firmware"), d.t("import"), d.t("remove"), d.t(self.firmware.title()));
         let mut rows = vec![("file-up", import, String::new(), tell(Event::Import))];

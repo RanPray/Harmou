@@ -34,6 +34,9 @@ for i in $(seq ${ROUNDS:-32}); do
     [[ $(wc -l < "$2/../hilog.new") -lt 50 ]] || cat "$2/../hilog.new" >> "$2/../hilog.all"
     # As the app does while its screen is seen.
     [[ ! -p "$2/../hands" ]] || timeout 3 bash -c 'echo key 143 > "$1"' _ "$2/../hands"
+    # The phone is plugged in meanwhile.
+    [[ "$i" != 8 || ! -p "$2/../hands" ]] || timeout 3 bash -c 'echo battery 42 2 > "$1"' _ "$2/../hands"
+    [[ "$i" != 14 || ! -p "$2/../hands" ]] || timeout 3 bash -c 'echo key 115 > "$1"' _ "$2/../hands"
     # Opt-in diagnostic: try the visible blue welcome control on the 720x1600 test screen.
     if [[ -n "${GUIDE_TAP:-}" && -z "$tapped" && -p "$2/../hands" && "$i" -ge 10 ]] &&
         grep -q 'WelcomeComp:boot completed!' "$2/../hilog.all"; then
@@ -77,6 +80,9 @@ if [[ -n "${WARM_BOOT:-}" ]]; then
     done
 fi
 if grep -aq 'powerState=\[BEGIN_SLEEP\]' "$root/../hilog.txt"; then echo "::warning::HarmonyOS' screen went to sleep"; fi
+echo "-- battery, volume and language"; grep -aiE 'capacity|batterySoc|uevent|volume|SystemLanguage|SystemLocale' "$root/../hilog.txt" | grep -av HISYSEVENT | cut -c7-230 | awk '{k=$0; gsub(/[0-9]+/,"",k)} !s[k]++' | head -n 60; ls "$root/dev/uevent" | wc -l
+# Only whether the guide knows the page by this name.
+find "$root" -name '*.hap' -ipath '*startupguide*' 2>/dev/null | head -n 3 | while read -r h; do for k in wlan activation_lock; do echo "guide page $k: $(unzip -p "$h" '*.abc' '*.json' 2>/dev/null | grep -aowF "$k" | wc -l)"; done; done
 echo "-- the screen"; head -n 60 "$root/../screen.log" 2>/dev/null | cut -c1-400
 short() { sed -E 's/<[0-9]>\[/\n[/g' "$root/../kmsg.log" | grep -av '^$\|Failed to change mode\|INFO\]\[init_service_manager\|Args size is wrong\|ServiceLaunch name' | cut -c1-260; }
 echo "-- refused"; sort "$root/../refused.log" 2>/dev/null | head -n 1500 | cut -c1-200 | sed "s/^/REFUSED /"

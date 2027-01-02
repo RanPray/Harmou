@@ -725,6 +725,7 @@ dependencies = [
  "libc",
  "link",
  "log",
+ "ndk-sys",
  "pollster",
  "wgpu",
  "winit",

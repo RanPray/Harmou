@@ -1,6 +1,7 @@
 //! Starts HarmonyOS in Harker and follows how far it comes.
 use crate::{android, harker, screen, News};
-use harmou::machine::{self, Input, Machine};
+use harmou::locale::Locale;
+use harmou::machine::{self, Battery, Input, Machine};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
@@ -63,7 +64,7 @@ fn lay(dir: &Path, version: &str) -> io::Result<()> {
     fs::write(mark, version)
 }
 
-pub struct Start { pub version: String, pub zone: String, pub size: (u32, u32), pub hz: i32, pub dpi: i32, pub turnip_debug: Option<&'static str>, pub gpu: harmou::graphics::Driver, pub driver: harmou::graphics::Driver }
+pub struct Start { pub version: String, pub zone: String, pub language: Locale, pub size: (u32, u32), pub hz: i32, pub dpi: i32, pub turnip_debug: Option<&'static str>, pub gpu: harmou::graphics::Driver, pub driver: harmou::graphics::Driver }
 
 /// Runs it until it ends or `stop` is set.
 pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop: &Arc<AtomicBool>, tell: &dyn Fn(News)) -> io::Result<()> {
@@ -78,7 +79,9 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
     log::info!("Guest Vulkan driver selected: {:?}", s.driver);
     let root = dir.join("root");
     machine::begin(dir)?;
-    *input.lock().unwrap() = Some(machine::prepare(dir, &Machine { w: s.size.0, h: s.size.1, zone: &s.zone })?);
+    *input.lock().unwrap() = Some(machine::prepare(dir, &Machine { w: s.size.0, h: s.size.1, zone: &s.zone, language: s.language })?);
+    let (mut battery, mut asked) = (None, std::time::Instant::now());
+    feed(&root, &mut battery);
     let _listener = screen::open(&root, s.size.0 as i32, s.size.1 as i32, s.hz, s.dpi)?;
     let mut command = harker().ok_or(io::ErrorKind::NotFound)?;
     command.arg(&root).args(["/system/bin/init", "init"])
@@ -115,6 +118,10 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
                     tell(News::Way(stage, level, event));
                 }
             }
+            // Chosen in HarmonyOS: Harmou speaks it too.
+            if left.contains("key: persist.global.language") {
+                if let Some(l) = ask(&root, &["/system/bin/param", "param", "get", "persist.global.language"]).ok().and_then(|b| Locale::from_tag(String::from_utf8_lossy(&b).trim())) { tell(News::Language(l)); }
+            }
             // The start of a name may be at the end of what there is so far.
             let keep = (left.len().saturating_sub(64)..left.len()).find(|i| left.is_char_boundary(*i)).unwrap_or(left.len());
             left.drain(..keep);
@@ -125,10 +132,35 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
             woken = Some(std::time::Instant::now());
             if let Some(i) = input.lock().unwrap().as_mut() { i.key(143, true); i.key(143, false); }
         }
+        if asked.elapsed() > Duration::from_secs(5) { asked = std::time::Instant::now(); feed(&root, &mut battery); }
         std::thread::sleep(Duration::from_millis(200));
     };
     *input.lock().unwrap() = None;
     end
+}
+
+/// Hands HarmonyOS the phone's battery when it has changed.
+fn feed(root: &Path, last: &mut Option<Battery>) {
+    let now = android::battery();
+    if now.is_none() || now == *last { return; }
+    if let Err(e) = machine::battery(root, &now.unwrap()) { log::warn!("battery: {e}"); }
+    *last = now;
+}
+
+/// What a program of HarmonyOS' says, run beside it.
+fn ask(root: &Path, program: &[&str]) -> io::Result<Vec<u8>> {
+    let runtime = harker().ok_or(io::ErrorKind::NotFound)?;
+    let mut child = Command::new("/system/bin/toybox")
+        .args(["timeout", "-s", "KILL", "40"])
+        .arg(runtime.get_program()).arg(root)
+        .args(program)
+        .env_clear().env("PATH", "/system/bin:/vendor/bin").current_dir(root)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut all = vec![];
+    child.stdout.take().unwrap().take(32 << 20).read_to_end(&mut all)?;
+    let status = child.wait()?;
+    if all.is_empty() { return Err(io::Error::other(format!("{} returned nothing ({status})", program[1]))); }
+    Ok(all)
 }
 
 /// What HarmonyOS' log held when a start was stopped before its home screen.
@@ -137,23 +169,9 @@ pub const LAST: &str = "harmony-now.txt";
 /// Export a bounded dump of the guest graphics tags while its hilog service is alive.
 /// The display's and launcher's part of HarmonyOS' log, and all of what it holds now.
 pub fn graphics_log(dir: &Path, running: bool) -> (Vec<u8>, Vec<u8>) {
-    fn capture(root: &Path) -> io::Result<Vec<u8>> {
-        let runtime = harker().ok_or(io::ErrorKind::NotFound)?;
-        let mut child = Command::new("/system/bin/toybox")
-            .args(["timeout", "-s", "KILL", "40"])
-            .arg(runtime.get_program()).arg(root)
-            .args(["/system/bin/hilog", "hilog", "-x"])
-            .env_clear().env("PATH", "/system/bin:/vendor/bin").current_dir(root)
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-        let mut all = vec![];
-        child.stdout.take().unwrap().take(32 << 20).read_to_end(&mut all)?;
-        let status = child.wait()?;
-        if all.is_empty() { return Err(io::Error::other(format!("hilog returned nothing ({status})"))); }
-        Ok(all)
-    }
     let root = dir.join("root");
     let all = if running {
-        capture(&root).unwrap_or_else(|err| format!("{err}\n").into_bytes())
+        ask(&root, &["/system/bin/hilog", "hilog", "-x"]).unwrap_or_else(|err| format!("{err}\n").into_bytes())
     } else {
         Vec::new()
     };

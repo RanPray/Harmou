@@ -68,7 +68,11 @@ if grep -q "compositor test submitted" <<< "$foreground"; then end "guest opened
 tap $((width * 3 / 4)) $((height - 24 - 74 - 66 + 27))
 wait_for "compositor test submitted"
 shot 14-compositor 2
-adb shell input keyevent KEYCODE_BACK
+# Back is HarmonyOS' there; its window is a card of its own, beside Harmou's.
+adb shell input keyevent KEYCODE_BACK; sleep 1
+adb shell dumpsys activity activities | grep -q "topResumedActivity.*android.app.NativeActivity" || end "Back has left HarmonyOS"
+[[ $(adb shell dumpsys activity recents | grep -cE "^ *\* Recent #.*app\.harmou") == 2 ]] || { adb shell dumpsys activity recents | grep "Recent #" >&2; end "not two cards in Recents"; }
+adb shell am start -W -n "$app/.HarmouActivity"
 wait_for "Guest display attached: false"
 shot 15-back-to-harmou
 tap $((width * 3 / 4)) $((height - 24 - 74 - 66 + 27))

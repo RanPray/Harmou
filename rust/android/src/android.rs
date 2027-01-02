@@ -10,6 +10,7 @@ use winit::platform::android::activity::AndroidApp;
 static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
 static PICKED: Mutex<Option<(bool, String)>> = Mutex::new(None);
 static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static CONTEXT: OnceLock<(JavaVM, jni::objects::GlobalRef)> = OnceLock::new();
 const PICK: i32 = 1;
 const PICK_DRIVER: i32 = 2;
 const FIRMWARE: &str = "firmware.zip";
@@ -19,6 +20,8 @@ pub fn init(app: &AndroidApp, wake: impl Fn() + Send + Sync + 'static) {
     *APP.lock().unwrap() = Some(app.clone());
     let _ = WAKE.set(Box::new(wake));
     with(|env, act| {
+        let all = env.call_method(act, "getApplicationContext", "()Landroid/content/Context;", &[])?.l()?;
+        let _ = CONTEXT.set((env.get_java_vm()?, env.new_global_ref(all)?));
         let class = env.get_object_class(act)?;
         let method = NativeMethod { name: "onActivityResult".into(), sig: "(IILandroid/content/Intent;)V".into(), fn_ptr: on_result as *mut _ };
         env.register_native_methods(class, &[method])
@@ -153,16 +156,75 @@ pub fn bars() -> Option<(i32, i32)> {
 }
 
 /// Android's own bars, gone while HarmonyOS has the screen; a swipe from the edge shows them for a moment.
-pub fn show_bars(on: bool) {
-    let Some(app) = APP.lock().unwrap().clone() else { return };
-    app.run_on_java_main_thread(Box::new(move || { with(|env, act| {
-        let w = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
-        let c = env.call_method(w, "getInsetsController", "()Landroid/view/WindowInsetsController;", &[])?.l()?;
-        if c.is_null() { return Ok(()); }
-        env.call_method(&c, "setSystemBarsBehavior", "(I)V", &[2.into()])?;
-        let kinds = env.call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])?.i()?;
-        env.call_method(&c, if on { "show" } else { "hide" }, "(I)V", &[kinds.into()])?.v()
-    }); }));
+/// Shows or hides the system's bars in an activity's window, from Android's main thread.
+pub fn bars_of(env: &mut JNIEnv, act: &JObject, on: bool) -> Result<()> {
+    let w = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+    let c = env.call_method(w, "getInsetsController", "()Landroid/view/WindowInsetsController;", &[])?.l()?;
+    if c.is_null() { return Ok(()); }
+    env.call_method(&c, "setSystemBarsBehavior", "(I)V", &[2.into()])?;
+    let kinds = env.call_static_method("android/view/WindowInsets$Type", "systemBars", "()I", &[])?.i()?;
+    env.call_method(&c, if on { "show" } else { "hide" }, "(I)V", &[kinds.into()])?.v()
+}
+
+/// Swipes from the edges go to the activity, not to Android, where Android allows it. From the main thread.
+pub fn own_edges(env: &mut JNIEnv, act: &JObject, w: i32, h: i32) -> Result<()> {
+    let window = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+    let view = env.call_method(window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+    let all = env.new_object("android/graphics/Rect", "(IIII)V", &[0.into(), 0.into(), w.into(), h.into()])?;
+    let list = env.call_static_method("java/util/Collections", "singletonList", "(Ljava/lang/Object;)Ljava/util/List;", &[(&all).into()])?.l()?;
+    env.call_method(view, "setSystemGestureExclusionRects", "(Ljava/util/List;)V", &[(&list).into()])?.v()
+}
+
+fn open_own(env: &mut JNIEnv, act: &JObject, class: &str) -> Result<()> {
+    let name = env.call_method(act, "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+    let class = env.new_string(class)?;
+    let i = env.new_object("android/content/Intent", "()V", &[])?;
+    env.call_method(&i, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[(&name).into(), (&class).into()])?;
+    env.call_method(&i, "addFlags", "(I)Landroid/content/Intent;", &[0x1000_0000.into()])?;
+    start(env, act, &i)
+}
+pub fn open_harmou(env: &mut JNIEnv, act: &JObject) -> Result<()> { open_own(env, act, "app.harmou.android.HarmouActivity") }
+/// Opens HarmonyOS' window or brings it to the front.
+pub fn open_harmony() { with(|env, act| open_own(env, act, "android.app.NativeActivity")); }
+pub fn to_front() { with(open_harmou); }
+pub fn finish() { with(|env, act| env.call_method(act, "finishAndRemoveTask", "()V", &[])?.v()); }
+
+/// The rates the phone's screen can have, lowest first.
+pub fn rates() -> Option<Vec<u32>> {
+    with(|env, act| {
+        let d = env.call_method(act, "getDisplay", "()Landroid/view/Display;", &[])?.l()?;
+        let modes = JObjectArray::from(env.call_method(d, "getSupportedModes", "()[Landroid/view/Display$Mode;", &[])?.l()?);
+        let mut all = vec![];
+        for i in 0..env.get_array_length(&modes)? {
+            let m = env.get_object_array_element(&modes, i)?;
+            all.push(env.call_method(m, "getRefreshRate", "()F", &[])?.f()?.round() as u32);
+        }
+        all.sort();
+        all.dedup();
+        Ok(all)
+    })
+}
+
+/// Android's battery now. Asked of the app itself, as it goes on when no activity is left.
+pub fn battery() -> Option<harmou::machine::Battery> {
+    let (vm, app) = CONTEXT.get()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let r = env.with_local_frame(32, |env| {
+        let action = env.new_string("android.intent.action.BATTERY_CHANGED")?;
+        let filter = env.new_object("android/content/IntentFilter", "(Ljava/lang/String;)V", &[(&action).into()])?;
+        let i = env.call_method(app, "registerReceiver", "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;", &[(&JObject::null()).into(), (&filter).into()])?.l()?;
+        if i.is_null() { return Ok(None); }
+        let mut get = |name: &str, other: i32| -> Result<i32> {
+            let name = env.new_string(name)?;
+            env.call_method(&i, "getIntExtra", "(Ljava/lang/String;I)I", &[(&name).into(), other.into()])?.i()
+        };
+        Ok::<_, jni::errors::Error>(Some(harmou::machine::Battery {
+            level: get("level", 50)? * 100 / get("scale", 100)?.max(1), status: get("status", 1)?, plugged: get("plugged", 0)?,
+            temperature: get("temperature", 250)?, millivolts: get("voltage", 4000)?,
+        }))
+    });
+    if r.is_err() { let _ = env.exception_clear(); }
+    r.ok().flatten()
 }
 
 /// Where Android has put the programs that came with the APK.

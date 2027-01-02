@@ -5,12 +5,12 @@ mod android;
 mod harmony;
 mod graphics;
 mod screen;
+mod window;
 
 use android::Download;
 use harmou::device::{self, Device, Gpu};
 use harmou::locale::Locale;
 use harmou::graphics::{Driver, meter_line};
-use harmou::machine::{Finger, Input};
 use harmou::text::text;
 use harmou::ui::{Boot, Event, Firmware, Ui, REPOSITORY};
 use harmou::{atlas::Atlas, firmware, gfx, logs};
@@ -29,9 +29,12 @@ use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
 use winit::window::{Window, WindowId};
 
 /// What the threads tell the window.
-enum News { Picked, Progress(f32), Installed(Result<(), &'static str>), SelfTest(bool), Line(String), Ran(bool), Way(&'static str, f32, &'static str), Shown, Ended(bool), DriverImported(bool) }
+enum News { Picked, Progress(f32), Installed(Result<(), &'static str>), SelfTest(bool), Line(String), Ran(bool), Way(&'static str, f32, &'static str), Shown, Window, Closed, Language(Locale), Ended(bool), DriverImported(bool) }
 
 struct Screen { window: Arc<Window>, surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration, configured: Option<(u32, u32)> }
+
+/// HarmonyOS runs, also when nobody is left to ask `App`.
+static RUNS: AtomicBool = AtomicBool::new(false);
 
 struct App {
     activity: AndroidApp,
@@ -50,12 +53,11 @@ struct App {
     download: Option<i64>,
     poll: Instant,
     stop: Arc<AtomicBool>,
-    input: Arc<Mutex<Option<Input>>>,
     /// A start of HarmonyOS hasn't ended yet.
     runs: bool,
-    /// HarmonyOS has the window and the fingers; each of them has a place of its own.
-    live: bool,
-    fingers: [Option<u64>; 10],
+    /// HarmonyOS' window was opened in this start.
+    opened: bool,
+    scale: f32,
     active_driver: Driver,
     last_milestone: Instant,
     meter_tick: Instant,
@@ -201,9 +203,11 @@ impl App {
         let Some(window) = self.screen.as_ref().map(|s| s.window.clone()) else { return };
         self.ui.boot = Some(Boot { title: "boot_title", stage: "b_system", level: 0.03, line: String::new(), end: None, shown: false });
         self.runs = true;
+        self.opened = false;
+        RUNS.store(true, Relaxed);
         self.stop = Arc::new(AtomicBool::new(false));
         let size = window.inner_size();
-        let hz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(60, |r| (r as i32 + 500) / 1000);
+        let hz = self.ui.graphics.hz() as i32;
         let driver = self.ui.graphics.effective();
         let gpu = self.ui.graphics.hardware;
         self.active_driver = driver;
@@ -211,70 +215,26 @@ impl App {
         self.ui.boot_waiting = false;
         self.ui.boot_stopping = false;
         let turnip_debug = self.device.as_ref().and_then(|d| device::turnip_debug(d.gpu, &d.gpu_name));
-        let s = harmony::Start { version: self.ui.version.clone(), zone: android::zone().unwrap_or("Etc/UTC".into()), size: (size.width, size.height), hz, dpi: (window.scale_factor() * 160.0) as i32, turnip_debug, gpu, driver };
-        let (news, stop, dir, log, input) = (self.news.clone(), self.stop.clone(), self.harmony(), self.data.join("harker.log"), self.input.clone());
+        let s = harmony::Start { version: self.ui.version.clone(), zone: android::zone().unwrap_or("Etc/UTC".into()), language: self.ui.locale(), size: (size.width, size.height), hz, dpi: (window.scale_factor() * 160.0) as i32, turnip_debug, gpu, driver };
+        let (news, stop, dir, log) = (self.news.clone(), self.stop.clone(), self.harmony(), self.data.join("harker.log"));
         std::thread::spawn(move || {
-            let r = harmony::run(&dir, &log, &s, &input, &stop, &|n| { let _ = news.send_event(n); });
+            let r = harmony::run(&dir, &log, &s, &window::INPUT, &stop, &|n| { let _ = news.send_event(n); });
             if let Err(e) = &r { log::warn!("HarmonyOS: {e}"); }
+            RUNS.store(false, Relaxed);
             let _ = news.send_event(News::Ended(r.is_ok()));
         });
     }
 
-    /// Gives HarmonyOS the window, or takes it back for Harmou's own pages.
-    fn show_harmony(&mut self, on: bool) {
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let native = self.screen.as_ref().and_then(|s| match s.window.window_handle().ok()?.as_raw() { RawWindowHandle::AndroidNdk(h) => Some(h.a_native_window.as_ptr()), _ => None });
-        if !on { self.release_fingers(); }
-        self.live = screen::set_window(native.filter(|_| on));
-        self.meter_tick = Instant::now();
-        self.meter_frames = screen::presented();
-        log::info!("Guest display attached: {}", self.live);
-        if on && !self.live { log::warn!("HarmonyOS could not attach to the Android window"); }
-        self.window_flags();
-        if !self.live {
-            if let Some(size) = self.screen.as_ref().map(|s| s.window.inner_size()) { self.resize(size.width, size.height); }
-        }
-    }
-
-    fn release_fingers(&mut self) {
-        if self.live {
-            if let Some(input) = self.input.lock().unwrap().as_mut() {
-                let mut remaining = self.fingers.iter().flatten().count();
-                for (slot, finger) in self.fingers.iter_mut().enumerate() {
-                    if finger.take().is_some() {
-                        remaining -= 1;
-                        input.touch(slot as u32, Finger::Up, 0, 0, remaining);
-                    }
-                }
-            }
-        }
-        self.fingers = [None; 10];
-    }
-
-    fn window_flags(&self) {
-        let flags = WindowManagerFlags::FULLSCREEN | WindowManagerFlags::KEEP_SCREEN_ON;
-        let (add, remove) = if self.live { (flags, WindowManagerFlags::empty()) } else { (WindowManagerFlags::empty(), flags) };
-        self.activity.set_window_flags(add, remove);
-        android::show_bars(!self.live);
-    }
-
-    fn finger(&mut self, id: u64, phase: TouchPhase, x: i32, y: i32) {
-        let down = phase == TouchPhase::Started;
-        let Some(slot) = self.fingers.iter().position(|f| if down { f.is_none() } else { *f == Some(id) }) else { return };
-        let what = match phase { TouchPhase::Started => Finger::Down, TouchPhase::Moved => Finger::Move, _ => Finger::Up };
-        self.fingers[slot] = (what != Finger::Up).then_some(id);
-        let count = self.fingers.iter().flatten().count();
-        if let Some(i) = self.input.lock().unwrap().as_mut() { i.touch(slot as u32, what, x, y, count); }
-    }
-
+    /// What stands on HarmonyOS' window over its picture: how far the start is until there is one, then the rate if it is wanted.
     fn update_meter(&mut self) {
         let now = Instant::now();
         let frames = screen::presented();
-        let fps = meter_line(frames.saturating_sub(self.meter_frames), now.duration_since(self.meter_tick).as_secs_f64(),
-            text(self.ui.locale(), self.active_driver.key()), text(self.ui.locale(), "gpu_still"));
-        let height = self.screen.as_ref().map_or(0, |s| s.config.height);
-        let scale = self.scale();
-        screen::meter(&mut self.atlas, &fps, scale, height);
+        let starts = self.ui.boot.as_ref().filter(|b| b.title == "boot_title" && !b.shown && b.end.is_none());
+        let line = if let Some(b) = starts { format!("HarmonyOS  {:.0}%", (b.level * 100.0).floor()) }
+            else if self.ui.graphics.meter { meter_line(frames.saturating_sub(self.meter_frames), now.duration_since(self.meter_tick).as_secs_f64(),
+                text(self.ui.locale(), self.active_driver.key()), text(self.ui.locale(), "gpu_still")) }
+            else { String::new() };
+        screen::meter(&mut self.atlas, &line, self.scale, window::size(), starts.is_some());
         self.meter_frames = frames;
         self.meter_tick = now;
     }
@@ -331,22 +291,7 @@ impl App {
             Event::SetupDone => { let _ = File::create(self.data.join("setup_done")); }
             Event::TestHarker => { if !self.runs { self.test_harker(); } },
             Event::Start => self.start(),
-            Event::Enter => {
-                self.show_harmony(true);
-                #[cfg(feature = "emulator")]
-                if android::compositor_test_requested() && self.live && !screen::cached_frame() {
-                    if let Some(size) = self.screen.as_ref().map(|s| s.window.inner_size()) {
-                        match screen::test_pattern(size.width, size.height) {
-                            Ok(()) => {
-                                self.active_driver = Driver::Turnip;
-                                self.ui.graphics.meter = true;
-                                log::info!("compositor test submitted");
-                            }
-                            Err(e) => log::error!("compositor test failed: {e}"),
-                        }
-                    }
-                }
-            }
+            Event::Enter => { self.opened = true; android::open_harmony(); }
             Event::StopBoot => {
                 self.stop.store(true, Relaxed);
                 self.ui.boot_stopping = self.runs;
@@ -365,31 +310,34 @@ impl App {
                 self.ui.graphics.meter = !self.ui.graphics.meter;
                 let mark = self.data.join("gpu-meter");
                 if self.ui.graphics.meter { let _ = File::create(mark); } else { let _ = fs::remove_file(mark); }
+                self.update_meter();
+            }
+            Event::NextRate => {
+                self.ui.graphics.next_rate();
+                let _ = fs::write(self.data.join("refresh-rate"), self.ui.graphics.rate.to_string());
+                self.ui.graphics.message = Some("gpu_next_start");
             }
         }
     }
 
-    fn scale(&self) -> f32 { self.screen.as_ref().map_or(1.0, |s| s.window.scale_factor() as f32) }
     fn redraw(&self) { if let Some(s) = &self.screen { s.window.request_redraw(); } }
 
     fn resize(&mut self, w: u32, h: u32) {
         let (Some(s), Some(r)) = (&mut self.screen, &self.renderer) else { return };
         (s.config.width, s.config.height) = (w.max(1), h.max(1));
-        // Reconfiguring the UI swapchain disconnects its native buffer queue.
-        // Keep it attached while the guest's SurfaceControl children are on screen.
         let dimensions = (s.config.width, s.config.height);
-        if !self.live && s.configured != Some(dimensions) {
+        if s.configured != Some(dimensions) {
             s.surface.configure(&r.device, &s.config);
             s.configured = Some(dimensions);
         }
         let k = s.window.scale_factor() as f32;
+        self.scale = k;
         (self.ui.w, self.ui.h) = (w as f32 / k, h as f32 / k);
         self.bars = 0;
     }
 
     fn draw(&mut self) {
-        if self.live { return; }
-        let scale = self.scale();
+        let scale = self.scale;
         let (Some(s), Some(r)) = (&self.screen, &mut self.renderer) else { return };
         let frame = match s.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -468,15 +416,12 @@ impl ApplicationHandler<News> for App {
         self.ui.phone = Locale::from_android_tags(android::languages().unwrap_or_default().split(','));
         if self.device.is_none() { self.find(); self.self_test(); }
         self.check();
-        self.window_flags();
+        self.ui.graphics.rates = android::rates().unwrap_or_default();
         self.redraw();
     }
 
     // Android takes the window away when the app goes to the background.
     fn suspended(&mut self, _: &ActiveEventLoop) {
-        self.release_fingers();
-        screen::set_window(None);
-        self.live = false;
         self.screen = None;
     }
 
@@ -525,15 +470,40 @@ impl ApplicationHandler<News> for App {
                 self.last_milestone = Instant::now();
                 self.ui.boot_waiting = false;
                 (b.stage, b.level, b.line) = (stage, level, event.into());
+                // From here on HarmonyOS draws: it gets its window, unless the person has left Harmou meanwhile.
+                if level >= 0.7 && !self.opened && self.screen.is_some() { self.opened = true; android::open_harmony(); }
+                self.update_meter();
             },
             News::Shown => if let Some(b) = &mut self.ui.boot {
                 b.shown = true;
                 log::info!("HarmonyOS frame available to open");
+                self.update_meter();
+            },
+            News::Window => {
+                self.update_meter();
+                #[cfg(feature = "emulator")]
+                if android::compositor_test_requested() && !screen::cached_frame() {
+                    let (w, h) = window::size();
+                    match screen::test_pattern(w, h) {
+                        Ok(()) => {
+                            self.active_driver = Driver::Turnip;
+                            self.ui.graphics.meter = true;
+                            log::info!("compositor test submitted");
+                        }
+                        Err(e) => log::error!("compositor test failed: {e}"),
+                    }
+                }
+            }
+            // Its card was taken out of Recents.
+            News::Closed => if self.runs { self.handle(Event::StopBoot); },
+            News::Language(l) => if self.ui.locale() != l {
+                self.ui.chosen = Some(l);
+                self.handle(Event::Language(Some(l)));
             },
             News::Ended(ok) => {
                 self.runs = false;
                 self.ui.boot_stopping = false;
-                if self.live { self.show_harmony(false); }
+                window::close();
                 if let Some(b) = &mut self.ui.boot { b.end = Some(if ok { Ok(()) } else { Err(()) }); }
             }
             News::Ran(ok) => if let Some(b) = &mut self.ui.boot {
@@ -545,7 +515,7 @@ impl ApplicationHandler<News> for App {
     }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
-        let s = self.scale();
+        let s = self.scale;
         match e {
             WindowEvent::Resized(z) => { self.resize(z.width, z.height); self.redraw(); }
             WindowEvent::ScaleFactorChanged { .. } => if let Some(z) = self.screen.as_ref().map(|s| s.window.inner_size()) { self.resize(z.width, z.height); self.redraw(); },
@@ -575,17 +545,12 @@ impl ApplicationHandler<News> for App {
                     self.ui.boot_waiting = true;
                     moving = true;
                 }
-                if moving && !self.live { self.redraw(); }
+                if moving { self.redraw(); }
                 return;
             }
-            WindowEvent::Touch(t) if self.live => { self.finger(t.id, t.phase, t.location.x as i32, t.location.y as i32); return; }
             WindowEvent::Touch(t) => {
                 let phase = match t.phase { TouchPhase::Started => 0, TouchPhase::Moved => 1, TouchPhase::Ended => 2, TouchPhase::Cancelled => 3 };
                 self.ui.touch(t.id, phase, t.location.x as f32 / s, t.location.y as f32 / s);
-            }
-            // Back to Harmou's page, from which HarmonyOS can be opened again or stopped.
-            WindowEvent::KeyboardInput { event, .. } if self.live && matches!(event.logical_key, Key::Named(NamedKey::GoBack | NamedKey::BrowserBack)) => {
-                if event.state == ElementState::Pressed { self.show_harmony(false); }
             }
             WindowEvent::KeyboardInput { event, .. } if matches!(event.logical_key, Key::Named(NamedKey::GoBack | NamedKey::BrowserBack)) => {
                 if event.state == ElementState::Pressed && !event.repeat && !self.ui.back() { android::to_back(); }
@@ -603,7 +568,7 @@ impl ApplicationHandler<News> for App {
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
         if !matches!(cause, StartCause::ResumeTimeReached { .. }) { return; }
-        if self.live && self.ui.graphics.meter && self.meter_tick.elapsed() >= Duration::from_secs(1) { self.update_meter(); }
+        if screen::watched() && self.ui.graphics.meter && self.meter_tick.elapsed() >= Duration::from_secs(1) { self.update_meter(); }
         if Instant::now() >= self.poll {
             if let Firmware::Downloading { .. } = self.ui.firmware { self.look_at_download(); self.redraw(); }
             self.poll = Instant::now() + Duration::from_millis(700);
@@ -614,7 +579,7 @@ impl ApplicationHandler<News> for App {
         // Nothing runs while nothing moves. Only a download is asked for now and then, and only while it can be seen.
         let watch = self.screen.is_some() && matches!(self.ui.firmware, Firmware::Downloading { .. });
         let mut next = watch.then_some(self.poll);
-        if self.live && self.ui.graphics.meter {
+        if screen::watched() && self.ui.graphics.meter {
             let meter = self.meter_tick + Duration::from_secs(1);
             next = Some(next.map_or(meter, |alarm| alarm.min(meter)));
         }
@@ -657,13 +622,15 @@ fn android_main(activity: AndroidApp) {
         Err(e) => {
             log::warn!("{e}: a new process");
             android::init(&activity, || ());
-            android::restart();
+            // Harmou's card was closed while HarmonyOS runs: a new process would end it.
+            if RUNS.load(Relaxed) { android::open_harmony(); android::finish(); } else { android::restart(); }
             return;
         }
     };
     let news = event_loop.create_proxy();
     let wake = news.clone();
     android::init(&activity, move || { let _ = wake.send_event(News::Picked); });
+    window::init(news.clone());
     // What a removal was not done with.
     let gone = data.join("harmony.gone");
     if gone.exists() { std::thread::spawn(move || firmware::remove(&gone)); }
@@ -671,6 +638,7 @@ fn android_main(activity: AndroidApp) {
     let (name, code) = android::version().unwrap_or_default();
     ui.version = format!("{name} (r{code})");
     ui.graphics.meter = data.join("gpu-meter").exists();
+    ui.graphics.rate = fs::read_to_string(data.join("refresh-rate")).ok().and_then(|r| r.parse().ok()).unwrap_or(0);
     if let Ok(mode) = fs::read_to_string(data.join("gpu-driver")) {
         ui.graphics.selected = Driver::ALL.into_iter().find(|driver| driver.key() == mode).unwrap_or_default();
     }
@@ -680,7 +648,7 @@ fn android_main(activity: AndroidApp) {
         activity, news, data, ui,
         atlas: Atlas::new(), instance: None, adapter: None, renderer: None, screen: None, device: None,
         last: Instant::now(), bars: 0, download: None, poll: Instant::now(), stop: Arc::new(AtomicBool::new(false)),
-        input: Arc::default(), runs: false, live: false, fingers: [None; 10],
+        runs: false, opened: false, scale: 1.0,
         active_driver: Driver::Auto, last_milestone: Instant::now(), meter_tick: Instant::now(), meter_frames: 0,
     };
     if let Err(e) = event_loop.run_app(&mut app) { log::error!("{e}"); }

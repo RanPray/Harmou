@@ -140,4 +140,5 @@
     <string name="harmou_gpu_turnip">Turnip</string>
     <string name="harmou_gpu_panvk">PanVK</string>
     <string name="harmou_boot_stopping">Đang dừng HarmonyOS</string>
+    <string name="harmou_refresh_rate">Tần số quét</string>
 </resources>

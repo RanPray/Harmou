@@ -3,11 +3,17 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use crate::locale::Locale;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// The screen in points, and Android's name of the time zone.
-pub struct Machine<'a> { pub w: u32, pub h: u32, pub zone: &'a str }
+pub struct Machine<'a> { pub w: u32, pub h: u32, pub zone: &'a str, pub language: Locale }
+
+/// As Android tells it: percent, its numbers for the state and the plug, tenths of a degree, and millivolts.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Battery { pub level: i32, pub status: i32, pub plugged: i32, pub temperature: i32, pub millivolts: i32 }
 
 /// Where the fingers and keys go in.
 pub struct Input { touch: File, keys: File }
@@ -74,6 +80,50 @@ fn device(root: &Path, n: u32, name: &str, what: &str) -> io::Result<File> {
     File::options().read(true).write(true).custom_flags(0o4000).open(pipe)
 }
 
+/// HarmonyOS keeps the language that was chosen in it; told another since, it goes by that. The country stays.
+fn speak(root: &Path, language: Locale) -> io::Result<()> {
+    for place in ["el1/public", "el1"] { for name in ["public", "private"] {
+        let path = root.join(format!("data/service/{place}/startup/parameters/{name}_persist_parameters"));
+        let Ok(all) = fs::read_to_string(&path) else { continue };
+        let now = all.lines().find_map(|l| l.strip_prefix("persist.global.language="));
+        if now.is_none_or(|l| Locale::from_tag(l.trim()) == Some(language)) { continue; }
+        let new: String = all.lines().map(|l| match l.split_once('=') {
+            Some((k @ "persist.global.language", _)) => format!("{k}={}\n", language.harmony()),
+            Some((k @ "persist.global.locale", v)) => format!("{k}={}-{}\n", language.harmony().trim_end_matches("-US"), v.rsplit('-').next().filter(|c| c.len() == 2).unwrap_or("CN")),
+            _ => format!("{l}\n"),
+        }).collect();
+        put(&path, &new)?;
+    } }
+    Ok(())
+}
+
+/// The phone's battery, where HarmonyOS looks for a kernel's, and the news of it to all who listen (Harker's netlink sockets).
+pub fn battery(root: &Path, b: &Battery) -> io::Result<()> {
+    let all = root.join("sys/class/power_supply");
+    let status = match b.status { 2 => "Charging", 3 => "Discharging", 4 => "Not charging", 5 => "Full", _ => "Unknown" };
+    let current = match b.status { 2 => 1_000_000, 3 => -300_000, _ => 0 };
+    let v = [("type", "Battery".into()), ("present", "1".into()), ("status", status.into()), ("health", "Good".into()), ("capacity", b.level.to_string()),
+        ("voltage_now", (b.millivolts as i64 * 1000).to_string()), ("current_now", current.to_string()), ("temp", b.temperature.to_string()),
+        ("technology", "Li-poly".into()), ("charge_full", "5000000".into()), ("charge_counter", (b.level * 50_000).to_string()), ("brand", "harmou".into())];
+    for (name, v) in &v { put(&all.join("battery").join(name), &format!("{v}\n"))?; }
+    // HUAWEI's battery service asks for it by this name.
+    if fs::symlink_metadata(all.join("Battery")).is_err() { symlink("battery", all.join("Battery"))?; }
+    put(&all.join("usb/type"), match b.plugged { 1 => "Mains\n", 4 => "Wireless\n", _ => "USB\n" })?;
+    put(&all.join("usb/online"), if b.plugged != 0 { "1\n" } else { "0\n" })?;
+    let mut news = String::from("change@/devices/platform/harmou/power_supply/battery\0ACTION=change\0DEVPATH=/devices/platform/harmou/power_supply/battery\0SUBSYSTEM=power_supply\0POWER_SUPPLY_NAME=battery\0");
+    for (name, v) in &v { news += &format!("POWER_SUPPLY_{}={v}\0", name.to_ascii_uppercase()); }
+    // The path is longer than a socket's name may be, so it is told from its folder.
+    let Ok(folder) = File::open(root.join("dev/uevent")) else { return Ok(()) };
+    let to = std::os::unix::net::UnixDatagram::unbound()?;
+    to.set_nonblocking(true)?;
+    for e in fs::read_dir(root.join("dev/uevent"))?.flatten() {
+        let name = Path::new("/proc/self/fd").join(folder.as_raw_fd().to_string()).join(e.file_name());
+        // Nobody is left behind some, and others never read.
+        if to.send_to(news.as_bytes(), name).is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused) { let _ = fs::remove_file(e.path()); }
+    }
+    Ok(())
+}
+
 /// Written in `dir` once HarmonyOS has made its user.
 pub const LIVED: &str = "lived";
 
@@ -94,7 +144,7 @@ pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
     // Harker writes down there what Android refuses.
     for name in ["refused.log", "harmony-now.txt"] { let _ = fs::remove_file(dir.join(name)); }
     // Sockets and parameters of the last start would be taken for living ones.
-    for f in ["dev/unix", "dev/__parameters__", "dev/input", "sys/dev", "sys/devices/virtual/input", "sys/class/input"] { clear(&root.join(f))?; }
+    for f in ["dev/unix", "dev/__parameters__", "dev/input", "dev/uevent", "sys/dev", "sys/devices/virtual/input", "sys/class/input"] { clear(&root.join(f))?; }
     for f in FOLDERS.split(' ') { fs::create_dir_all(root.join(f))?; }
     secrets(root)?;
     // init waits five seconds for it otherwise.
@@ -111,22 +161,20 @@ pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
 
     if root.join("sys_prod/etc/param").is_dir() {
         // Room in the log for a whole start, so that "Share logs" shows why one stopped.
-        put(&root.join("sys_prod/etc/param/harmou.para"), &format!("hilog.buffersize.global=4194304\nhilog.buffersize.app=4194304\nhilog.buffersize.core=4194304\nhilog.buffersize.init=4194304\nconst.graphics.rgba_1010108_supported=false\npersist.sys.graphic.hdrimage.enabled=0\npersist.sys.graphic.hdrvideo.enabled=0\npersist.time.timezone={}\n", m.zone))?;
+        put(&root.join("sys_prod/etc/param/harmou.para"), &format!("hilog.buffersize.global=4194304\nhilog.buffersize.app=4194304\nhilog.buffersize.core=4194304\nhilog.buffersize.init=4194304\nconst.graphics.rgba_1010108_supported=false\npersist.sys.graphic.hdrimage.enabled=0\npersist.sys.graphic.hdrvideo.enabled=0\npersist.time.timezone={}\npersist.global.language={}\npersist.global.locale={}-CN\n", m.zone, m.language.harmony(), m.language.harmony().trim_end_matches("-US")))?;
     }
     // Packages for a country and its apps are not in the firmware's file: told that they are there, HarmonyOS shows an error in place of its version.
     let parts = root.join("sys_prod/etc/xml/compose_package_content.xml");
     if let Ok(x) = fs::read_to_string(&parts) { if !root.join("preload/etc/param/meta.para").exists() { put(&parts, &x.replace(">yes<", ">no<"))?; } }
 
-    // The setup guide without the anti-theft lock and the recovery keys: they ask HUAWEI's security chip, which is not here.
+    // The setup guide without the page for Wi-Fi, which waits for a network there is none of yet, and without the anti-theft lock and the recovery keys: they ask HUAWEI's security chip, which is not here.
     if root.join("sys_prod/etc").is_dir() {
-        let without = ["activation_lock", "activation_lock_fail", "recover_key", "recovery_key_cloud"].map(|k| format!("{{\"key\":\"{k}\",\"action\":\"delete\"}}")).join(",");
+        let without = ["wlan", "activation_lock", "activation_lock_fail", "recover_key", "recovery_key_cloud"].map(|k| format!("{{\"key\":\"{k}\",\"action\":\"delete\"}}")).join(",");
         put(&root.join("sys_prod/etc/oobe/oobe_page.json"), &format!("[{without}]\n"))?;
     }
 
     for (name, v) in [("address", "00:00:00:00:00:00"), ("mtu", "65536"), ("carrier", "1"), ("operstate", "unknown"), ("type", "772"), ("ifindex", "1"), ("flags", "0x9")] { put(&root.join("sys/class/net/lo").join(name), &format!("{v}\n"))?; }
-    for (name, v) in [("type", "Battery"), ("present", "1"), ("status", "Discharging"), ("health", "Good"), ("capacity", "80"), ("voltage_now", "4000000"), ("current_now", "-300000"), ("temp", "300"), ("technology", "Li-poly"), ("charge_full", "5000000"), ("charge_counter", "4000000")] {
-        put(&root.join("sys/class/power_supply/battery").join(name), &format!("{v}\n"))?;
-    }
+    speak(root, m.language)?;
 
     put(&root.join("sys/devices/virtual/input/input0/size"), &format!("{} {}", m.w, m.h))?;
     Ok(Input {
@@ -185,7 +233,7 @@ mod tests {
     fn a_machine_twice() {
         let dir = std::env::temp_dir().join(format!("harmou-machine-{}", std::process::id()));
         fs::create_dir_all(dir.join("root/sys_prod/variant/hw_oem/ABC-AL10")).unwrap();
-        let m = Machine { w: 1080, h: 2400, zone: "Asia/Jakarta" };
+        let m = Machine { w: 1080, h: 2400, zone: "Asia/Jakarta", language: Locale::Indonesian };
         prepare(&dir, &m).unwrap();
         let first = fs::read_to_string(dir.join("cmdline")).unwrap();
         let secret = fs::read(dir.join("root/dev/msh_tee/huks/token")).unwrap();
@@ -195,6 +243,19 @@ mod tests {
         assert!(first.contains(" devmodel=ABC-AL10 ") && first.ends_with(" quiet\n"));
         assert_eq!(fs::read_to_string(dir.join("root/sys/class/input/event0/dev")).unwrap(), "13:64\n");
         assert_eq!(fs::metadata(dir.join("root/dev/input/event1")).unwrap().permissions().mode() & 0o7777, 0o1601);
+        let heard = dir.join("root/dev/uevent/1.2");
+        let listener = std::os::unix::net::UnixDatagram::bind(&heard).unwrap();
+        battery(&dir.join("root"), &Battery { level: 42, status: 2, plugged: 2, temperature: 301, millivolts: 3900 }).unwrap();
+        let mut news = [0u8; 2048];
+        let n = listener.recv(&mut news).unwrap();
+        assert!(news[..n].split(|b| *b == 0).any(|l| l == b"POWER_SUPPLY_CAPACITY=42"));
+        assert_eq!(fs::read_to_string(dir.join("root/sys/class/power_supply/Battery/status")).unwrap(), "Charging\n");
+        let kept = dir.join("root/data/service/el1/public/startup/parameters/private_persist_parameters");
+        put(&kept, "a=b\npersist.global.language=en-Latn-US\npersist.global.locale=en-Latn-SG\n").unwrap();
+        speak(&dir.join("root"), Locale::English).unwrap();
+        assert!(fs::read_to_string(&kept).unwrap().contains("en-Latn-SG"));
+        speak(&dir.join("root"), Locale::Indonesian).unwrap();
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "a=b\npersist.global.language=id\npersist.global.locale=id-SG\n");
         input.touch(0, Finger::Down, 5, 6, 1);
         let mut b = [0u8; 24 * 6];
         input.touch.read_exact(&mut b).unwrap();

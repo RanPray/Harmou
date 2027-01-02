@@ -34,9 +34,17 @@ pub struct Settings {
     pub importing: bool,
     pub meter: bool,
     pub message: Option<&'static str>,
+    /// The rate that was chosen for HarmonyOS' screen, 0 for the highest, and those the phone has.
+    pub rate: u32,
+    pub rates: Vec<u32>,
 }
 
 impl Settings {
+    pub fn hz(&self) -> u32 { if self.rates.contains(&self.rate) { self.rate } else { self.rates.last().copied().unwrap_or(60) } }
+
+    /// From the highest through the phone's own, and round again.
+    pub fn next_rate(&mut self) { self.rate = self.rates.iter().copied().find(|r| *r > self.rate).unwrap_or(0); }
+
     pub fn available(&self, driver: Driver) -> bool {
         match driver {
             Driver::Auto => true,

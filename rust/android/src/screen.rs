@@ -39,6 +39,7 @@ extern "C" {
     fn ASurfaceTransaction_delete(t: Raw);
     fn ASurfaceTransaction_apply(t: Raw);
     fn ASurfaceTransaction_reparent(t: Raw, s: Raw, parent: Raw);
+    fn ASurfaceTransaction_setFrameRate(t: Raw, s: Raw, hz: f32, fit: i8);
     fn ASurfaceTransaction_setVisibility(t: Raw, s: Raw, v: i8);
     fn ASurfaceTransaction_setZOrder(t: Raw, s: Raw, z: i32);
     fn ASurfaceTransaction_setBuffer(t: Raw, s: Raw, b: Raw, fence: c_int);
@@ -269,6 +270,7 @@ pub fn set_window(native: Option<Raw>) -> bool {
         }
         let t = ASurfaceTransaction_create();
         ASurfaceTransaction_setZOrder(t, root.0, 1);
+        ASurfaceTransaction_setFrameRate(t, root.0, s.size.lock().unwrap().hz as f32, 0);
         ASurfaceTransaction_setVisibility(t, root.0, 1);
         ASurfaceTransaction_apply(t);
         ASurfaceTransaction_delete(t);
@@ -443,7 +445,8 @@ fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
     }
 }
 
-pub fn meter(atlas: &mut Atlas, text: &str, scale: f32, height: u32) {
+/// A line over the picture: in the middle and larger, or small in a corner.
+pub fn meter(atlas: &mut Atlas, text: &str, scale: f32, size: (u32, u32), middle: bool) {
     let mut window = screen().window.lock().unwrap();
     let Some(w) = window.as_mut() else { return };
     if text.is_empty() {
@@ -457,11 +460,11 @@ pub fn meter(atlas: &mut Atlas, text: &str, scale: f32, height: u32) {
         }
         return;
     }
-    let px = (11.0 * scale).round();
+    let (px, tall) = if middle { ((20.0 * scale).round(), 32.0) } else { ((11.0 * scale).round(), 17.0) };
     let pad = (8.0 * scale).round();
     let width = (atlas.measure(Weight::Medium, px, text) + 2.0 * pad).ceil() as u32;
-    let high = (17.0 * scale).ceil() as u32;
-    let glyphs = atlas.layout(Weight::Medium, px, text, pad, 2.0 * scale);
+    let high = (tall * scale).ceil() as u32;
+    let glyphs = atlas.layout(Weight::Medium, px, text, pad, if middle { 4.0 } else { 2.0 } * scale);
     let mut d = Description { w: width, h: high, layers: 1, format: 1, usage: 0x30 | 0x800, ..Default::default() };
     let mut raw = std::ptr::null_mut();
     let mut bits: Raw = std::ptr::null_mut();
@@ -503,8 +506,8 @@ pub fn meter(atlas: &mut Atlas, text: &str, scale: f32, height: u32) {
             if fence >= 0 { libc::close(fence); }
             return;
         }
-        let x = (24.0 * scale).round() as i32;
-        let y = height.saturating_sub(((9.0 * scale).round() as u32) + high) as i32;
+        let (x, y) = if middle { ((size.0.saturating_sub(width) / 2) as i32, (size.1.saturating_sub(high) / 2) as i32) }
+            else { ((24.0 * scale).round() as i32, size.1.saturating_sub(((9.0 * scale).round() as u32) + high) as i32) };
         let from = Area { left: 0, top: 0, right: width as i32, bottom: high as i32 };
         let to = Area { left: x, top: y, right: x + width as i32, bottom: y + high as i32 };
         let t = ASurfaceTransaction_create();
@@ -575,8 +578,13 @@ fn put(w: &mut Window, layers: &[Layer], fds: &[OwnedFd], cached: Option<&HashMa
 fn beat() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     extern "C" fn on(at: i64, _: Raw) {
+        // A panel may beat faster than HarmonyOS was told.
+        static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        let period = 1_000_000_000 / screen().size.lock().unwrap().hz.max(1) as i64;
+        let due = at - LAST.load(Relaxed) >= period * 3 / 4;
+        if due { LAST.store(at, Relaxed); }
         let d = screen().display.lock().unwrap().clone();
-        if let Some(d) = d {
+        if let Some(d) = d.filter(|_| due) {
             let mut m = Message::new(what::BEAT);
             m.head.number = at as u64;
             if let Err(err) = m.send_tick(&*d) {

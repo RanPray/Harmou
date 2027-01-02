@@ -512,8 +512,26 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         202 => call(242, [a[0], a[1], a[2], 0, 0, 0]),
         // Meant for HarmonyOS' folder: its input service gives up when Android refuses it news of /dev/input.
         27 => { place(AT_CWD, given(a[1])?, !flag(2, 0x0200_0000), &mut out, &mut rest)?; call(n, [a[0], out.zero() as u64, a[2], 0, 0, 0]) }
-        // The kernel's news of devices, which no app hears: a socket on which none come.
-        SOCKET if (a[0], a[2]) == (16, 15) => call(n, [1, a[1] & !0xf | 2, 0, 0, 0, 0]),
+        // The kernel's news of devices, which no app hears: a socket in a folder, to which Harmou sends its own.
+        SOCKET if (a[0], a[2]) == (16, 15) => {
+            let fd = call(n, [1, a[1] & !0xf | 2, 0, 0, 0, 0]);
+            if fd >= 0 {
+                let mut own = [0u8; 40];
+                own[0] = 1;
+                own[2..14].copy_from_slice(b"/dev/uevent/");
+                number(call(GETPID, [0; 6]) as u32, &mut own[14..25]);
+                let end = own[2..].iter().position(|c| *c == 0).unwrap_or(0) + 2;
+                own[end] = b'.';
+                number(fd as u32, &mut own[end + 1..]);
+                let mut name = [0u8; 110];
+                // Where there is no such folder none come.
+                if let Ok(Some((len, dir))) = socket(own.as_ptr() as u64, 40, false, &mut name, &mut out, &mut rest) {
+                    call(BIND, [fd as u64, name.as_ptr() as u64, len, 0, 0, 0]);
+                    call(CLOSE, [dir, 0, 0, 0, 0, 0]);
+                }
+            }
+            fd
+        }
         // Buffers larger than Android allows an app: as large as it may have them.
         SETSOCKOPT => call(n, [a[0], a[1], match (a[1], a[2]) { (1, 32) => 7, (1, 33) => 8, _ => a[2] }, a[3], a[4], 0]),
         GETSOCKOPT => {
@@ -522,9 +540,16 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             r
         }
         RECVMSG => {
+            let mut before = [0u64; 2];
+            let netlink = copy_in(a[1], &mut before) && before[0] != 0 && before[1] as u32 == 12;
             let r = call(n, a);
             if r >= 0 {
                 let head = &*(a[1] as *const [u64; 7]);
+                // Harmou's news of devices: from the kernel, as the reader wants it.
+                if netlink && head[1] as u32 == 0 {
+                    *(head[0] as *mut [u32; 3]) = [16, 0, 1];
+                    *((a[1] + 8) as *mut u32) = 12;
+                }
                 let (mut at, end) = (head[4], head[4] + head[5]);
                 while head[4] != 0 && at + 16 <= end {
                     let len = *(at as *const u64);

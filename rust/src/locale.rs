@@ -36,7 +36,10 @@ impl Locale {
         }
     }
 
-    fn from_tag(tag: &str) -> Option<Self> {
+    /// As HarmonyOS names it.
+    pub fn harmony(self) -> &'static str { if self == Self::English { "en-Latn-US" } else { self.tag() } }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
         let mut parts = tag.trim().split(['-', '_']);
         match parts.next()?.to_ascii_lowercase().as_str() {
             "en" => Some(Self::English),
