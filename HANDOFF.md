@@ -176,6 +176,13 @@ The [signed r18 APK](https://github.com/RanPray/Harmou/actions/runs/53254950963/
 The [r18 Android emulator job](https://github.com/RanPray/Harmou/actions/runs/53254950963/job/164920566104) passed the Android presentation and re-entry checks. The [r18 real-firmware job](https://github.com/RanPray/Harmou/actions/runs/53254950963/job/164920735822) reached both account-ready and launcher-ready on the initial boot and after restarting with the same guest data. The final frame after restart, `seen-00018.ppm`, still had only 2.5% of pixels above black and failed the visual check. The Linux firmware job uses its own Vulkan setup. Whether r18 clears 85% or displays the launcher on the physical Xiaomi with Turnip is still unverified. On the next phone export, compare account-ready and launcher-ready writes with its display-frame diagnostics.
 
 
+### r20 on the Xiaomi: HarmonyOS starts, and hears no finger
+
+Seen on the phone on 2027-01-02 (25053RT47C, Adreno 825, Android 16, the owner's screenshots): HarmonyOS reaches `bootevent.launcher.ready` about 125 s after Start on a first start, and the first page of its setup guide (a blue button on black, whose background would be a video that is not in the firmware) is drawn by Turnip. Nothing happened on a tap, for two reasons:
+
+1. **No input service.** Its programs log `MultimodalInputConnectManager: CHKPF(sa) is null`, and `multimodalinput` never publishes SA 3101. It asks for news of `/dev/input` with `inotify_add_watch`, which Harker did not catch, so Android was asked about its own `/dev/input` and refused (`avc: denied { read } for name="input"`). Call 27 is now put in HarmonyOS' folder. A runner's `/dev/input` is open, so CI did not show it; `harmony.sh` closes it now.
+2. **The screen sleeps after 30 s without a finger**, and a finger does not wake it. This was also why the picture stood still in run 53310219928. While its screen is seen, the app presses KEY_WAKEUP (143) every 15 s (`harmony::run`).
+
 ### r19: what stopped the Xiaomi at 85%
 
 The r18 export `harmou-logs-1798896333.zip` has the whole kmsg of a start that was stopped after 410 s. Two faults are in it that the tests could not show:
