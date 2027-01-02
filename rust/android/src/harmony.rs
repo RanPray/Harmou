@@ -125,7 +125,7 @@ pub fn graphics_log(dir: &Path, running: bool) -> (Vec<u8>, Vec<u8>) {
     fn capture(root: &Path) -> io::Result<Vec<u8>> {
         let runtime = harker().ok_or(io::ErrorKind::NotFound)?;
         let mut child = Command::new("/system/bin/toybox")
-            .args(["timeout", "-s", "KILL", "6"])
+            .args(["timeout", "-s", "KILL", "40"])
             .arg(runtime.get_program()).arg(root)
             .args(["/system/bin/hilog", "hilog", "-x"])
             .env_clear().env("PATH", "/system/bin:/vendor/bin").current_dir(root)
