@@ -14,7 +14,7 @@ for p in toybox param hilog hdc bm aa; do [[ -e "$root/system/bin/$p" ]] && try 
 # How far init comes. It starts the rest.
 printf '\n== init\n'; log="$root/../init.strace"
 # In a room of its own for processes, so that nothing of it stays behind.
-room() { sudo timeout -s KILL "$1" unshare --pid --fork --kill-child=KILL --mount-proc setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups env -i ${FAULT:+FAULT="$FAULT"} ${ROUNDS:+ROUNDS="$ROUNDS"} PATH=/usr/bin:/system/bin:/vendor/bin "${@:2}"; }
+room() { sudo timeout -s KILL "$1" unshare --pid --fork --kill-child=KILL --mount-proc setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups env -i ${FAULT:+FAULT="$FAULT"} ${ROUNDS:+ROUNDS="$ROUNDS"} ${GUIDE_TAP:+GUIDE_TAP="$GUIDE_TAP"} PATH=/usr/bin:/system/bin:/vendor/bin "${@:2}"; }
 cat > "$root/../run.sh" <<'S'
 cd "$2"; [[ -z "${3:-}" ]] || { mkfifo "$2/../hands"; "$4" "$2/.." 720 1600 <> "$2/../hands" & sleep 1; "$3" "$2" "$2/../seen" 720 1600 320 > "$2/../screen.log" 2>&1 & sleep 2; }
 printf "hilog.buffersize.%s=8388608\n" global app core init > "$2/sys_prod/etc/param/harmou_test.para"
@@ -22,7 +22,19 @@ printf "hilog.buffersize.%s=8388608\n" global app core init > "$2/sys_prod/etc/p
 # Where a program faults, for as often as it does.
 [[ -z "${FAULT:-}" ]] || (for _ in 1 2; do until p=$(pgrep -f "^harker.*$FAULT" | head -n 1); [[ -n "$p" ]]; do sleep 0.1; done; timeout 200 gdb -q -batch -p "$p" -x "$5" 2>&1 | grep -v '^\[\(New\|Thread\)\|^warning' | tail -n 60; done) > "$2/../fault.log" &
 # Its log is read while it runs: it is gone with the last of it.
-for i in $(seq ${ROUNDS:-32}); do sleep 10; timeout 20 "$1" "$2" /system/bin/hilog hilog -x > "$2/../hilog.new" 2>/dev/null; [[ $(wc -l < "$2/../hilog.new") -lt 50 ]] || cat "$2/../hilog.new" >> "$2/../hilog.all"; done
+tapped=
+for i in $(seq ${ROUNDS:-32}); do
+    sleep 10
+    timeout 20 "$1" "$2" /system/bin/hilog hilog -x > "$2/../hilog.new" 2>/dev/null
+    [[ $(wc -l < "$2/../hilog.new") -lt 50 ]] || cat "$2/../hilog.new" >> "$2/../hilog.all"
+    # Opt-in diagnostic: try the visible blue welcome control on the 720x1600 test screen.
+    if [[ -n "${GUIDE_TAP:-}" && -z "$tapped" && -p "$2/../hands" && "$i" -ge 10 ]] &&
+        grep -q 'WelcomeComp:boot completed!' "$2/../hilog.all"; then
+        printf 'Guide touch after %s: ' "$(date -u +%T)"
+        ls "$2"/../seen-*.ppm | tail -n 1
+        timeout 3 bash -c 'printf "tap 315 1420\n" > "$1"' _ "$2/../hands" && tapped=1
+    fi
+done
 echo "-- where they stand"; for p in /proc/[0-9]*; do readlink $p/cwd; done 2>/dev/null | sed "s#^$2#R#" | sort | uniq -c | sort -rn | head -n 20
 echo "-- what runs after 330 seconds"; ps -eo args --no-headers | sed "s#^harker [^ ]* ##" | grep -v '^ps \|^sed \|^sleep \|run.sh\|without_android\|examples/machine' | cut -c1-110 | sort | uniq -c | sort -rn
 echo "-- memory"; free -m | head -n 2
