@@ -457,6 +457,7 @@ impl ApplicationHandler<News> for App {
                 self.draw();
                 #[cfg(feature = "emulator")]
                 if android::compositor_test_requested() && self.ui.boot.is_none() {
+                    self.ui.show(harmou::ui::Screen::Boot);
                     self.ui.boot = Some(Boot { title: "boot_title", stage: "b_screen", level: 0.5, line: String::new(), end: None, shown: false });
                     let _ = self.news.send_event(News::Shown);
                 }
