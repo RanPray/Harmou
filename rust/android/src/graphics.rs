@@ -63,17 +63,37 @@ pub fn select(dir: &Path, data: &Path, hardware: Driver, selected: Driver) -> io
     let Some(name) = name(hardware) else { return Ok(()) };
     let folder = dir.join("root/vendor/lib64/passthrough");
     let target = folder.join(name);
-    let bundled = folder.join(format!("{name}.bundled"));
-    if !bundled.exists() { fs::hard_link(&target, &bundled)?; }
-    let source = if selected == Driver::Imported { imported(data, hardware).unwrap() } else { bundled };
-    let temporary = target.with_extension("new");
-    match fs::remove_file(&temporary) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    fs::hard_link(source, &temporary)?;
-    fs::rename(&temporary, target)?;
-    if temporary.exists() { fs::remove_file(temporary)?; }
-    Ok(())
+    let imported = if selected == Driver::Imported {
+        Some(imported(data, hardware).ok_or_else(|| io::Error::other("no compatible GPU driver slot"))?)
+    } else {
+        None
+    };
+    harmou::graphics::activate_guest_driver(&target, imported.as_deref())
+        .map_err(|err| io::Error::new(err.kind(), format!("selecting {selected:?} in {name}: {err}")))
+}
+
+#[cfg(feature = "emulator")]
+pub fn test_driver_selection(data: &Path) -> io::Result<()> {
+    let case = data.join("driver-test");
+    let guest = case.join("guest");
+    let folder = guest.join("root/vendor/lib64/passthrough");
+    let target = folder.join("vulkan.tu.so");
+    let imported = imported(&case, Driver::Turnip).unwrap();
+
+    let check = |expected: &[u8]| -> io::Result<()> {
+        if fs::read(&target)? == expected { Ok(()) } else { Err(io::Error::other("incorrect Vulkan ICD")) }
+    };
+    let result = (|| {
+        fs::create_dir_all(&folder)?;
+        fs::create_dir_all(imported.parent().unwrap())?;
+        fs::write(&target, b"bundled")?;
+        fs::write(imported, b"imported")?;
+        for (driver, expected) in [(Driver::Turnip, &b"bundled"[..]), (Driver::Imported, &b"imported"[..]), (Driver::Turnip, &b"bundled"[..])] {
+            select(&guest, &case, Driver::Turnip, driver)?;
+            check(expected)?;
+        }
+        Ok(())
+    })();
+    let cleanup = fs::remove_dir_all(case);
+    result.and(cleanup)
 }

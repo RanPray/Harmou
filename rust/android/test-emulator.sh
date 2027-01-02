@@ -59,6 +59,7 @@ if grep -A3 -E "FATAL EXCEPTION|Fatal signal" "$out/logcat.txt" | grep -q "$app"
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell am force-stop "$app"
 adb shell am start -W -n "$app/.HarmouActivity" --ez harmou_compositor_test true
+wait_for "Android GPU driver selection: bundled, imported, bundled"
 wait_for "HarmonyOS frame available to open"
 shot 13-before-enter 4
 foreground=$(adb logcat -d -s Harmou)

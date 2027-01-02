@@ -559,6 +559,10 @@ impl ApplicationHandler<News> for App {
                 self.draw();
                 #[cfg(feature = "emulator")]
                 if android::compositor_test_requested() && self.ui.boot.is_none() {
+                    match graphics::test_driver_selection(&self.data) {
+                        Ok(()) => log::info!("Android GPU driver selection: bundled, imported, bundled"),
+                        Err(err) => log::error!("Android GPU driver selection failed: {err}"),
+                    }
                     self.ui.show(harmou::ui::Screen::Boot);
                     self.ui.boot = Some(Boot { title: "boot_title", stage: "b_screen", level: 0.5, line: String::new(), end: None, shown: false });
                     let _ = self.news.send_event(News::Shown);

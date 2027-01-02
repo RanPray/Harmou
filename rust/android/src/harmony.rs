@@ -66,14 +66,18 @@ pub struct Start { pub version: String, pub zone: String, pub size: (u32, u32), 
 
 /// Runs it until it ends or `stop` is set.
 pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop: &Arc<AtomicBool>, tell: &dyn Fn(News)) -> io::Result<()> {
+    let kmsg = dir.join("kmsg.log");
+    match fs::remove_file(&kmsg) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(io::Error::new(err.kind(), format!("clearing the previous guest log: {err}"))),
+    }
     lay(dir, &s.version)?;
     crate::graphics::select(dir, dir.parent().unwrap_or(dir), s.gpu, s.driver)?;
     log::info!("Guest Vulkan driver selected: {:?}", s.driver);
     let root = dir.join("root");
     *input.lock().unwrap() = Some(machine::prepare(dir, &Machine { w: s.size.0, h: s.size.1, zone: &s.zone })?);
     let _listener = screen::open(&root, s.size.0 as i32, s.size.1 as i32, s.hz, s.dpi)?;
-    let kmsg = dir.join("kmsg.log");
-    let _ = fs::remove_file(&kmsg);
     let mut command = harker().ok_or(io::ErrorKind::NotFound)?;
     command.arg(&root).args(["/system/bin/init", "init"])
         .env_clear().env("PATH", "/system/bin:/vendor/bin")
