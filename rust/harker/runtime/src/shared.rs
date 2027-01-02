@@ -5,6 +5,7 @@ use crate::kernel::*;
 use crate::me_mut;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 use harker::path::Buf;
+use harker::process::{identity_offset, Identity, PID_LIMIT};
 
 pub const AT: u64 = 0x21_0000_0000;
 /// Rooms for each kind of thing begin after the head, and after them what processes receive.
@@ -14,12 +15,10 @@ pub const DATA: u64 = ROOM * (1 + KINDS);
 pub const PROCS: usize = 512;
 /// How much one process can have received and not yet given back.
 pub const BUFFER: u64 = 4 << 20;
-const SIZE: u64 = DATA + PROCS as u64 * BUFFER;
-const TASKS: usize = 8192;
-
-/// Who a process is for HarmonyOS. It outlives the start of another program in the process.
-#[repr(C)]
-pub struct Task { pub pid: AtomicU32, pub ids: [u32; 6], pub token: u64, pub first_token: u64 }
+// Each Linux PID gets its own slot beyond the existing Binder buffers. Only
+// pages that ever hold a live process are touched in the sparse file.
+const IDENTITIES: u64 = DATA + PROCS as u64 * BUFFER;
+const SIZE: u64 = (IDENTITIES + (PID_LIMIT * size_of::<Identity>()) as u64).next_multiple_of(4096);
 
 #[repr(C)]
 pub struct Shared {
@@ -31,7 +30,7 @@ pub struct Shared {
     /// What is mounted for all.
     pub mounting: Lock,
     pub mounts: harker::mounts::Table,
-    tasks: [Task; TASKS],
+    identities: Lock,
     pub binder: crate::binder::Space,
 }
 
@@ -50,7 +49,10 @@ pub unsafe fn attach(root: &[u8], first: bool) {
     if first { call(UNLINKAT, [AT_CWD, path, 0, 0, 0, 0]); }
     let fd = call(OPENAT, [AT_CWD, path, 0o2000002 | if first { 0o300 } else { 0 }, 0o600, 0, 0]);
     if fd < 0 { if first { die(b"harker: no memory for all", fd); } return; }
-    if first { call(FTRUNCATE, [fd as u64, SIZE, 0, 0, 0, 0]); }
+    if first {
+        let result = call(FTRUNCATE, [fd as u64, SIZE, 0, 0, 0, 0]);
+        if result < 0 { die(b"harker: cannot size the shared memory file", result); }
+    }
     let r = map(AT, SIZE, READ | WRITE, SHARED | FIXED_NOREPLACE, fd, 0);
     call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
     match r {
@@ -98,17 +100,24 @@ pub fn own_pid() -> u32 {
 pub fn note() {
     let Some(s) = get() else { return };
     let pid = own_pid();
+    let Some(offset) = identity_offset(pid) else { return };
     let m = crate::me();
-    unsafe {
-        let t = &s.tasks[pid as usize % TASKS] as *const Task as *mut Task;
-        (*t).pid.store(0, Release);
-        ((*t).ids, (*t).token, (*t).first_token) = (m.ids, m.token, m.first_token);
-        (*t).pid.store(pid, Release);
-    }
+    let slot = (AT + IDENTITIES + offset as u64) as *mut Identity;
+    s.identities.lock();
+    unsafe { slot.write(Identity { pid, ids: m.ids, token: m.token, first_token: m.first_token }); }
+    s.identities.unlock();
 }
 
-/// None: a child that has said nothing yet, which still is who its parent is, or no program of HarmonyOS.
-pub fn task(pid: u32) -> Option<&'static Task> { get().map(|s| &s.tasks[pid as usize % TASKS]).filter(|t| pid != 0 && t.pid.load(Acquire) == pid) }
+/// Read a coherent snapshot. A new child may not have published an identity yet.
+pub fn task(pid: u32) -> Option<Identity> {
+    let s = get()?;
+    let offset = identity_offset(pid)?;
+    let slot = (AT + IDENTITIES + offset as u64) as *const Identity;
+    s.identities.lock();
+    let identity = unsafe { slot.read() };
+    s.identities.unlock();
+    (identity.pid == pid).then_some(identity)
+}
 
 /// A process' number as HarmonyOS knows it, and back.
 pub fn seen(pid: i64) -> i64 { if pid > 0 && get().is_some_and(|s| s.init.load(Relaxed) as i64 == pid) { 1 } else { pid } }

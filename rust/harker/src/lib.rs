@@ -4,6 +4,7 @@
 
 pub mod mounts;
 pub mod path;
+pub mod process;
 
 /// The oldest Android host Linux kernel supported by Harker's current target.
 pub const MIN_KERNEL: (u32, u32) = (4, 19);

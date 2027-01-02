@@ -40,7 +40,29 @@ echo "-- what runs after 330 seconds"; ps -eo args --no-headers | sed "s#^harker
 echo "-- memory"; free -m | head -n 2
 awk '!s[$0]++' "$2/../hilog.all" > "$2/../hilog.txt"; wc -l "$2/../hilog.txt"
 S
-room 380 bash "$root/../run.sh" "$harker" "$root" "${3:+$(realpath "$3")}" "${4:+$(realpath "$4")}" "$(realpath "$(dirname "$0")")/fault.py" || true
+run_guest() {
+    room 380 bash "$root/../run.sh" "$harker" "$root" "$display" "$machine" "$(realpath "$(dirname "$0")")/fault.py" || true
+}
+display=${3:+$(realpath "$3")} machine=${4:+$(realpath "$4")}
+run_guest
+if [[ -n "${WARM_BOOT:-}" ]]; then
+    guest_dir=$(dirname "$root")
+    cold="$guest_dir/cold-boot"
+    mkdir -p "$cold"
+    for path in "$guest_dir"/seen-*.ppm "$guest_dir"/{kmsg.log,screen.log,hilog.new,hilog.all,hilog.txt,hands}; do
+        if [[ -e "$path" ]]; then mv "$path" "$cold/"; fi
+    done
+    echo "-- first boot account and launcher milestones"
+    grep -aEo 'key: bootevent\.(account|launcher)\.ready' "$cold/kmsg.log" | sort -u
+    echo "-- restart with the existing guest data"
+    run_guest
+    for key in bootevent.account.ready bootevent.launcher.ready; do
+        if ! grep -aFq "key: $key" "$guest_dir/kmsg.log"; then
+            echo "::error::Restart did not reach $key"
+            failed=1
+        fi
+    done
+fi
 echo "-- the screen"; head -n 60 "$root/../screen.log" 2>/dev/null | cut -c1-400
 short() { sed -E 's/<[0-9]>\[/\n[/g' "$root/../kmsg.log" | grep -av '^$\|Failed to change mode\|INFO\]\[init_service_manager\|Args size is wrong\|ServiceLaunch name' | cut -c1-260; }
 echo "-- how services ended"; short | grep -a 'Child process' | sed 's/.*Child process //; s/(pid [0-9]*)//' | sort | uniq -c | sort -rn | head -n 70

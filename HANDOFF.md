@@ -162,3 +162,11 @@ Harmou samples hidden boot buffers periodically, waits for visible content befor
 The [signed r17 APK](https://github.com/RanPray/Harmou/actions/runs/53234697988/artifacts/18439417445) is the ARM64 build from `dcc9e86`. It uses Harmou's persistent signer and can update r16 in place. The app/Harker workspace, driver workspace, and Android target checks passed locally.
 
 The [r17 Android emulator job](https://github.com/RanPray/Harmou/actions/runs/53234697988/job/164855778750) passed its synthetic compositor and re-entry checks. The [r17 real-firmware job](https://github.com/RanPray/Harmou/actions/runs/53234697988/job/164856031852) wrote both account-ready and launcher-ready, but the last capture `seen-00007.ppm` was still only 2.5% above black and failed the visual check. No r17 physical Xiaomi result was available.
+
+### r18: preserve distinct guest process identities
+
+The Xiaomi r17 export `harmou-logs-1798857329.zip` stayed at bundle-ready for roughly 4½ minutes, publishing that same key 11 times. There was no account-ready or launcher-ready write. The early black frames are still present. The partial persisted HiLog includes a guest account lookup error. The same message also occurs early in the working-account Linux CI boot, so the message alone is inconclusive. The repeated ioctl 0xf546 is a database file-monitor probe that public OpenHarmony SQLite treats as optional when it fails.
+
+There is a Harker process identity collision in the phone trace. `bms_event` (PID 18107) and `msdp` (PID 26299) use the same slot with the old modulo-8192 indexing. This could discard the earlier process's identity from socket credential and exec lookups. r18 uses one slot per actual Linux PID in a sparse region after the Binder buffers. Reads and writes share a lock so callers get a coherent identity snapshot. The change fixes process identity collisions. Its effect on Xiaomi account activation and guest rendering awaits device testing.
+
+The opt-in `[warm boot]` CI run starts the real firmware, then starts it again with the same guest data. It archives only the first session's diagnostics inside the runner and checks for account-ready and launcher-ready on restart. The display gate checks the second boot's last frame.

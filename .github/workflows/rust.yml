@@ -90,6 +90,7 @@ jobs:
           MESSAGE: ${{ github.event.head_commit.message }}
           TRACE: ${{ contains(github.event.head_commit.message, '[trace]') && '1' || '' }}
           GUIDE_TAP: ${{ contains(github.event.head_commit.message, '[guide tap]') && '1' || '' }}
+          WARM_BOOT: ${{ contains(github.event.head_commit.message, '[warm boot]') && '1' || '' }}
       # The last pictures of its screen, small, in the log.
       - if: always()
         run: for f in $(ls "$RUNNER_TEMP"/harmony/seen-*.ppm 2>/dev/null | tail -n 3); do cwebp -quiet -resize 360 0 -q 60 "$f" -o s.webp && base64 -w 1000 s.webp | sed "s/^/SHEET $(basename "$f") /"; done
