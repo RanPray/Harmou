@@ -60,10 +60,11 @@ adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell am force-stop "$app"
 adb shell am start -W -n "$app/.HarmouActivity" --ez harmou_compositor_test true
 wait_for "HarmonyOS frame available to open"
-shot 13-before-enter 2
+shot 13-before-enter 4
 foreground=$(adb logcat -d -s Harmou)
 if grep -q "compositor test submitted" <<< "$foreground"; then end "guest opened before tapping Enter"; fi
-tap $((width / 4)) $((height - 24 - 74 - 66 + 27))
+# The preceding Arabic language test leaves the app in RTL, where Open is on the right.
+tap $((width * 3 / 4)) $((height - 24 - 74 - 66 + 27))
 wait_for "compositor test submitted"
 shot 14-compositor 2
 image="$out/14-compositor.png"
