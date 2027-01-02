@@ -94,7 +94,13 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
     let end = loop {
         if let Some(s) = init.try_wait()? { break Err(io::Error::other(format!("init ended: {s}"))); }
         // With init, Harker ends all the others.
-        if stop.load(Relaxed) { init.kill()?; init.wait()?; break Ok(()); }
+        if stop.load(Relaxed) {
+            // Its log is gone with it, and a start that got stuck is asked about afterwards.
+            if !launcher_ready { let _ = std::fs::write(dir.join(LAST), graphics_log(dir, true).1); }
+            init.kill()?;
+            init.wait()?;
+            break Ok(());
+        }
         if let Ok(mut f) = File::open(&kmsg) {
             let mut b = vec![];
             f.seek(SeekFrom::Start(read))?;
@@ -118,6 +124,9 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
     *input.lock().unwrap() = None;
     end
 }
+
+/// What HarmonyOS' log held when a start was stopped before its home screen.
+pub const LAST: &str = "harmony-now.txt";
 
 /// Export a bounded dump of the guest graphics tags while its hilog service is alive.
 /// The display's and launcher's part of HarmonyOS' log, and all of what it holds now.

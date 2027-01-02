@@ -90,6 +90,18 @@ unsafe extern "C" fn main(sp: *const u64) -> ! {
     (m.root, m.program) = (root, arg(2));
     let n = call(READLINKAT, [AT_CWD, c"/proc/self/exe".as_ptr() as u64, m.own.as_mut_ptr() as u64, 511, 0, 0]);
     if n <= 0 { die(b"harker: where is it itself", n); }
+    if !again {
+        // The kernel's own name for the root: a phone is given /data/user/0 and tells /data/data, and what it tells is compared.
+        let mut b = harker::path::Buf::new();
+        let _ = b.add(root);
+        call(CHDIR, [b.zero() as u64, 0, 0, 0, 0, 0]);
+        let n = call(GETCWD, [b.room().as_mut_ptr() as u64, harker::path::MAX as u64, 0, 0, 0, 0]);
+        b.set_len((n - 1).max(0) as usize);
+        if b.get().first() == Some(&b'/') && b.get() != root {
+            *(argv.add(1) as *mut u64) = b.zero() as u64;
+            die(b"harker: cannot start again", call(EXECVE, [m.own.as_ptr() as u64, argv as u64, argv.add(argc + 1) as u64, 0, 0, 0]));
+        }
+    }
 
     shared::attach(root, !again && matches!(m.program, b"/init" | b"/bin/init" | b"/system/bin/init"));
     if view != 0 { mounted::load(view - 1); call(CLOSE, [view - 1, 0, 0, 0, 0, 0]); }
@@ -128,8 +140,6 @@ unsafe extern "C" fn main(sp: *const u64) -> ! {
         });
     }
     if !again {
-        let mut b = harker::path::Buf::new();
-        if b.add(root).is_ok() { call(CHDIR, [b.zero() as u64, 0, 0, 0, 0, 0]); }
         let e = sys::filter();
         if e != 0 { die(b"harker: seccomp", e); }
     }

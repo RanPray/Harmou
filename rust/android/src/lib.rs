@@ -291,6 +291,7 @@ impl App {
             for name in ["harmou.log", "harmou.prev.log", "harker.log"] { if let Ok(b) = fs::read(data.join(name)) { files.push((name, logs::tail(b))); } }
             for name in ["kmsg.log", "refused.log"] { if let Ok(b) = fs::read(guest.join(name)) { files.push((name, logs::tail(b))); } }
             let (graphics, now) = harmony::graphics_log(&guest, running);
+            let now = if now.is_empty() { fs::read(guest.join(harmony::LAST)).unwrap_or_default() } else { now };
             if !graphics.is_empty() { files.push(("harmony-graphics.txt", graphics)); }
             for (name, b) in [("harmony-now.txt", now), ("harmony-reports.txt", logs::guest_reports(&guest.join("root")))] { if !b.is_empty() { files.push((name, b)); } }
             if let Ok(o) = Command::new("/system/bin/logcat").args(["-d", "-v", "threadtime"]).output() { files.push(("logcat.txt", logs::tail(o.stdout))); }

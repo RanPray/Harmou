@@ -92,7 +92,7 @@ pub fn begin(dir: &Path) -> io::Result<()> {
 pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
     let root = &dir.join("root");
     // Harker writes down there what Android refuses.
-    let _ = fs::remove_file(dir.join("refused.log"));
+    for name in ["refused.log", "harmony-now.txt"] { let _ = fs::remove_file(dir.join(name)); }
     // Sockets and parameters of the last start would be taken for living ones.
     for f in ["dev/unix", "dev/__parameters__", "dev/input", "sys/dev", "sys/devices/virtual/input", "sys/class/input"] { clear(&root.join(f))?; }
     for f in FOLDERS.split(' ') { fs::create_dir_all(root.join(f))?; }
