@@ -68,7 +68,7 @@ struct Thread {
     idle: Link, proc: *mut Proc, tls: u64, next: *mut Thread,
     event: AtomicU32, looper: u32, todo: Link, stack: *mut Call, sent: Work, more_sent: u32, error: u32,
     /// Of the caller that is served, and of this thread itself where it has set one.
-    token: u64, first_token: u64, caller: u32, own_id: u32, own_token: u64, own_first: u64, manages: *mut Node,
+    token: u64, first_token: u64, caller: u32, own_id: u32, own_token: u64, own_first: u64,
 }
 const REGISTERED: u32 = 1;
 const ENTERED: u32 = 2;
@@ -89,6 +89,8 @@ const REFS: usize = 16384;
 #[repr(C)]
 pub struct Space {
     managers: [*mut Node; 3],
+    /// Those that were named and that others do not know of yet: the thread that did it, and when.
+    named: [(*mut Node, *mut Thread, u64); 3],
     free: [*mut u8; shared::KINDS as usize], used: [u64; shared::KINDS as usize],
     nodes: [*mut Node; NODES], handles: [*mut Ref; REFS], holds: [*mut Ref; REFS], allowed: [*mut Permissions; 1024],
     file: AtomicU32, procs: [Proc; PROCS],
@@ -893,6 +895,8 @@ pub fn ended(s: &Shared, pid: u32) {
                         let m = &mut (*space()).managers[(*p).context as usize];
                         // Its own hold as the manager ends too.
                         if *m == n { *m = null_mut(); (*n).strong -= 1; }
+                        let named = &mut (*space()).named[(*p).context as usize];
+                        if named.0 == n { named.0 = null_mut(); (*n).strong -= 1; }
                         unlist_node(n);
                         (*n).proc = null_mut();
                         counts_changed(n, null_mut());
@@ -927,6 +931,13 @@ pub fn ended(s: &Shared, pid: u32) {
     s.lock.unlock();
 }
 
+/// The steady clock in milliseconds.
+unsafe fn moment() -> u64 {
+    let mut t = [0u64; 2];
+    call(113, [1, t.as_mut_ptr() as u64, 0, 0, 0, 0]);
+    t[0] * 1000 + t[1] / 1_000_000
+}
+
 /// An ioctl that may be binder's or the access tokens'. None: neither.
 pub unsafe fn ioctl(fd: u64, what: u32, a: u64) -> Option<i64> {
     shared::get()?;
@@ -938,7 +949,8 @@ pub unsafe fn ioctl(fd: u64, what: u32, a: u64) -> Option<i64> {
     if p.is_null() { return Some(-12); }
     let l = lock();
     let t = thread(p);
-    if !(*t).manages.is_null() && (*space()).managers[c].is_null() { ((*space()).managers[c], (*t).manages) = ((*t).manages, null_mut()); }
+    let named = addr_of_mut!((*space()).named[c]);
+    if !(*named).0.is_null() && ((*named).1 == t || moment() > (*named).2 + 50) { ((*space()).managers[c], (*named).0) = ((*named).0, null_mut()); }
     l.unlock();
     Some(match what & 255 {
         1 => {
@@ -951,11 +963,12 @@ pub unsafe fn ioctl(fd: u64, what: u32, a: u64) -> Option<i64> {
             let o = if n == 13 { *(a as *const Object) } else { Object { kind: 0, flags: 0, value: 0, cookie: 0 } };
             let l = lock();
             let m = addr_of_mut!((*space()).managers[c]);
-            let r = if !(*m).is_null() { -16 } else {
+            let r = if !(*m).is_null() || !(*named).0.is_null() { -16 } else {
                 let n = node(p, o.value, Some((o.cookie, o.flags)));
-                // Others hear of it at this thread's next call: HarmonyOS' library notes its object only after this one, and
-                // whoever had asked in between would end samgr.
-                ((*n).strong, (*n).told_strong, (*n).told_weak, (*t).manages) = ((*n).strong + 1, true, true, n);
+                // Others hear of it at this thread's next call or a moment later: HarmonyOS' library notes its object only after
+                // this one, and whoever had asked in between would end samgr. samgr may wait for init before that next call, and
+                // init for a service that waits for samgr, so the moment must pass by itself.
+                ((*n).strong, (*n).told_strong, (*n).told_weak, *named) = ((*n).strong + 1, true, true, (n, t, moment()));
                 0
             };
             l.unlock();

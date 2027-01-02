@@ -125,10 +125,11 @@ int main(void) {
     { int st; CHECK(wait(&st) > 0 && !st); }
     int up[2]; CHECK(!pipe(up));
     pid_t manager = fork();
-    if (!manager) { start(); CHECK(!ioctl(fd, _IOW('b', 7, int), 0)); int v; CHECK(!ioctl(fd, _IOWR('b', 9, int), &v) && write(up[1], "x", 1) == 1); pthread_t t; for (int i = 0; i < 3; i++) pthread_create(&t, 0, worker, 0); serve(); }
+    if (!manager) { start(); CHECK(!ioctl(fd, _IOW('b', 7, int), 0)); CHECK(write(up[1], "x", 1) == 1); sleep(1); /* busy elsewhere, and still known to all */ int v; CHECK(!ioctl(fd, _IOWR('b', 9, int), &v)); pthread_t t; for (int i = 0; i < 3; i++) pthread_create(&t, 0, worker, 0); serve(); }
     char c; CHECK(read(up[0], &c, 1) == 1);
     start();
-    u32 x = 41; CHECK(call(1, &x, 4, 0, 0) == 42); puts("call and answer");
+    u32 x = 41; { struct tr t; u32 r = R_DEAD; for (int i = 0; i < 60 && r == R_DEAD; i++) { r = say(C_TR, message(0, 1, 0, &x, 4, 0, 0), &t); usleep(5000); } CHECK(r == R_REPLY); done(t.data); }
+    CHECK(call(1, &x, 4, 0, 0) == 42); puts("call and answer");
     CHECK(call(6, &x, 4, 0, 0) == 1); puts("the caller's number");
     for (int i = 0; i < 50; i++) { struct tr t = message(0, 4, 1, &x, 4, 0, 0); struct buf b = {.n = 0}; put32(&b, C_TR); put(&b, &t, sizeof t); tell(&b); }
     u32 n = 0; for (int i = 0; i < 200 && n != 50; i++) { n = call(5, &x, 4, 0, 0); usleep(5000); } CHECK(n == 50); puts("one-way");
