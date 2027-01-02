@@ -64,7 +64,7 @@ pub enum Level { Ok, Warn, Fail }
 
 /// A program of HarmonyOS that Harker runs: what its screen shows. `stage` is the key of a text.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Boot { pub title: &'static str, pub stage: &'static str, pub level: f32, pub line: String, pub end: Option<Result<(), ()>>, /** HarmonyOS has shown a picture. */ pub shown: bool }
+pub struct Boot { pub title: &'static str, pub stage: &'static str, pub level: f32, pub line: String, pub end: Option<Result<(), ()>>, /** HarmonyOS has submitted a frame with a registered buffer. */ pub shown: bool }
 
 /// One line of the device check. `title` and `note` are keys of texts.
 pub struct Check { pub icon: &'static str, pub title: &'static str, pub value: String, pub note: &'static str, pub level: Level }
@@ -731,9 +731,15 @@ impl Ui {
         for (i, l) in lines.iter().take(4).enumerate() { d.center(cx, y + 316.0 + 18.0 * i as f32, 12.5, Medium, cream(0.75), l, w); }
         let by = self.h - self.bottom - 74.0;
         let close = d.t(if b.end.is_some() { "close" } else { "stop" });
-        let (logs, a) = if b.shown && b.end.is_none() { (d.t("open"), Event::Enter) } else { (d.t("share_logs"), Event::ShareLogs) };
         let half = (self.w - 44.0) / 2.0;
-        for (x, label, a) in [(16.0, close, if b.end.is_some() { Action::Back } else { Action::Tell(Event::StopBoot) }), (28.0 + half, logs, Action::Tell(a))] {
+        let mut buttons = vec![
+            (16.0, by, close, if b.end.is_some() { Action::Back } else { Action::Tell(Event::StopBoot) }),
+            (28.0 + half, by, d.t("share_logs"), Action::Tell(Event::ShareLogs)),
+        ];
+        if b.shown && b.end.is_none() {
+            buttons.push((16.0, by - 66.0, d.t("open"), Action::Tell(Event::Enter)));
+        }
+        for (x, by, label, a) in buttons {
             let p = self.pressing(a);
             d.fill(x - 2.0 * p, by + 2.5 * p, half + 4.0 * p, 54.0 - 5.0 * p, 27.0, cream(0.18 + 0.12 * p.clamp(0.0, 1.0)));
             if p > 0.01 { d.light((x, by, half, 54.0), 27.0, self.finger, 0xFFFFFF, 0.4 * p.min(1.0)); }

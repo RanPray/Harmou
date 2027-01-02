@@ -100,3 +100,24 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
     *input.lock().unwrap() = None;
     end
 }
+
+/// Export a bounded dump of the guest graphics tags while its hilog service is alive.
+pub fn graphics_log(dir: &Path) -> Vec<u8> {
+    fn capture(root: &Path) -> io::Result<Vec<u8>> {
+        const LIMIT: u64 = 256 * 1024;
+        let runtime = harker().ok_or(io::ErrorKind::NotFound)?;
+        let mut child = Command::new("/system/bin/toybox")
+            .args(["timeout", "-s", "KILL", "6"])
+            .arg(runtime.get_program()).arg(root)
+            .args(["/system/bin/hilog", "hilog", "-x", "-T", "mshvk,skia"])
+            .env_clear().env("PATH", "/system/bin:/vendor/bin").current_dir(root)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        let mut output = Vec::new();
+        let read = child.stdout.take().unwrap().take(LIMIT).read_to_end(&mut output);
+        let status = child.wait()?;
+        read?;
+        if output.is_empty() { return Err(io::Error::other(format!("hilog returned no graphics messages ({status})"))); }
+        Ok(output)
+    }
+    capture(&dir.join("root")).unwrap_or_else(|err| format!("{err}\n").into_bytes())
+}

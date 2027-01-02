@@ -79,12 +79,16 @@ impl Drop for Window {
     }
 }
 
+struct Frame {
+    layers: Vec<Layer>,
+    fences: Vec<OwnedFd>,
+}
+
 #[derive(Default)]
 struct Screen {
     pictures: Mutex<HashMap<u64, Arc<Buffer>>>,
     window: Mutex<Option<Window>>,
-    /// The last layers, for a window that comes later.
-    last: Mutex<Vec<Layer>>,
+    last: Mutex<Option<Frame>>,
     size: Mutex<Head>,
     display: Mutex<Option<Arc<OwnedFd>>>,
     count: AtomicU64,
@@ -101,7 +105,7 @@ pub fn open(root: &Path, w: i32, h: i32, hz: i32, dpi: i32) -> std::io::Result<(
     *screen().size.lock().unwrap() = Head { what: what::HELLO, n: 1, w, h, hz, dpi, ..Default::default() };
     screen().count.store(0, Relaxed);
     screen().received.store(0, Relaxed);
-    screen().last.lock().unwrap().clear();
+    *screen().last.lock().unwrap() = None;
     let path = root.join(&SOCKET[1..]);
     std::fs::create_dir_all(path.parent().unwrap())?;
     let _ = std::fs::remove_file(&path);
@@ -172,7 +176,7 @@ fn file_of(b: &Buffer, need: u64) -> Option<BorrowedFd<'static>> {
         if h.is_null() { return None; }
         let fds = std::slice::from_raw_parts((*h).data.as_ptr(), (*h).fds.max(0) as usize);
         // Some allocators put smaller files of their own before it.
-        fds.iter().copied().find(|f| libc::lseek(*f, 0, libc::SEEK_END) as u64 >= need && *f >= 0).map(|f| BorrowedFd::borrow_raw(f))
+        fds.iter().copied().find(|f| *f >= 0 && u64::try_from(libc::lseek(*f, 0, libc::SEEK_END)).is_ok_and(|size| size >= need)).map(|f| BorrowedFd::borrow_raw(f))
     }
 }
 
@@ -227,7 +231,11 @@ pub fn set_window(native: Option<Raw>) -> bool {
         ASurfaceTransaction_delete(t);
         Some(Window { root, layers, shown: [const { None }; LAYERS], visible: [false; LAYERS], native })
     });
-    if let Some(w) = w.as_mut() { let last = s.last.lock().unwrap().clone(); if !last.is_empty() { put(w, &last, vec![], None); } }
+    if let Some(w) = w.as_mut() {
+        if let Some(frame) = s.last.lock().unwrap().take() {
+            put(w, &frame.layers, &frame.fences, None);
+        }
+    }
     w.is_some()
 }
 
@@ -286,16 +294,20 @@ fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
     if buffers != 0 && s.count.fetch_add(1, Relaxed) == 0 {
         log::info!("the first picture of HarmonyOS with an Android buffer");
     }
-    *s.last.lock().unwrap() = layers.to_vec();
     let mut w = s.window.lock().unwrap();
     match w.as_mut() {
-        Some(w) => put(w, layers, fds, Some((c.clone(), m.head.number))),
+        Some(w) => put(w, layers, &fds, Some((c.clone(), m.head.number))),
         // Nobody looks.
-        None => { drop(w); std::thread::sleep(Duration::from_millis(15)); shown(c, m.head.number); }
+        None => {
+            *s.last.lock().unwrap() = Some(Frame { layers: layers.to_vec(), fences: fds });
+            drop(w);
+            std::thread::sleep(Duration::from_millis(15));
+            shown(c, m.head.number);
+        }
     }
 }
 
-fn put(w: &mut Window, layers: &[Layer], fds: Vec<OwnedFd>, display: Option<(Arc<OwnedFd>, u64)>) {
+fn put(w: &mut Window, layers: &[Layer], fds: &[OwnedFd], display: Option<(Arc<OwnedFd>, u64)>) {
     let pictures = screen().pictures.lock().unwrap();
     let mut before = vec![];
     unsafe {
@@ -397,7 +409,7 @@ pub fn test_pattern(width: u32, height: u32) -> std::io::Result<()> {
         }
         let fences: Vec<OwnedFd> = (fence >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fence) }).into_iter().collect();
         screen().pictures.lock().unwrap().insert(id, buffer);
-        put(w, &[Layer { memory: id, to: bounds, from: bounds, alpha: 1.0, flags: 2, fence: if fences.is_empty() { -1 } else { 0 }, ..Default::default() }], fences, None);
+        put(w, &[Layer { memory: id, to: bounds, from: bounds, alpha: 1.0, flags: 2, fence: if fences.is_empty() { -1 } else { 0 }, ..Default::default() }], &fences, None);
         screen().pictures.lock().unwrap().remove(&id);
         std::thread::sleep(Duration::from_millis(120));
     }

@@ -91,6 +91,9 @@ jobs:
       # The last pictures of its screen, small, in the log.
       - if: always()
         run: for f in $(ls "$RUNNER_TEMP"/harmony/seen-*.ppm 2>/dev/null | tail -n 3); do cwebp -quiet -resize 360 0 -q 60 "$f" -o s.webp && base64 -w 1000 s.webp | sed "s/^/SHEET $(basename "$f") /"; done
+      - name: Check the final HarmonyOS frame
+        if: ${{ !contains(github.event.head_commit.message, '[look]') }}
+        run: python3 rust/harker/tests/check-frame.py "$RUNNER_TEMP/harmony"
       # Its whole log, packed, for those who cannot load artifacts.
       - if: always()
         run: cd "$RUNNER_TEMP/harmony" && cut -c1-400 hilog.txt | awk '{k=substr($0,20); gsub(/[0-9a-f]+/,"",k)} c[k]++<12' | cat - kmsg.log | xz -9 | base64 -w 4000 | sed 's/^/HILOG /'

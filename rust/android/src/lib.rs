@@ -236,11 +236,12 @@ impl App {
         if let Some(p) = android::phone() { about += &format!("{}, Android {} (SDK {})\n", p.model, p.android, p.sdk); }
         for c in &self.ui.checks { about += &format!("{}: {} ({:?}, {})\n", c.title, c.value, c.level, c.note); }
         about += &format!("firmware: {:?}\nfree: {:?}\n", self.ui.firmware, self.free());
-        let (data, kmsg, title) = (self.data.clone(), self.harmony().join("kmsg.log"), text(self.ui.locale(), "share_logs"));
+        let (data, guest, running, title) = (self.data.clone(), self.harmony(), self.runs, text(self.ui.locale(), "share_logs"));
         std::thread::spawn(move || {
             let mut files = vec![("device.txt", about.into_bytes())];
             for name in ["harmou.log", "harmou.prev.log", "harker.log"] { if let Ok(b) = fs::read(data.join(name)) { files.push((name, logs::tail(b))); } }
-            if let Ok(b) = fs::read(kmsg) { files.push(("kmsg.log", logs::tail(b))); }
+            if let Ok(b) = fs::read(guest.join("kmsg.log")) { files.push(("kmsg.log", logs::tail(b))); }
+            if running { files.push(("harmony-graphics.txt", harmony::graphics_log(&guest))); }
             if let Ok(o) = Command::new("/system/bin/logcat").args(["-d", "-v", "threadtime"]).output() { files.push(("logcat.txt", logs::tail(o.stdout))); }
             let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             android::share(&format!("harmou-logs-{time}.zip"), &logs::zip(&files), title);
@@ -278,7 +279,18 @@ impl App {
             Event::SetupDone => { let _ = File::create(self.data.join("setup_done")); }
             Event::TestHarker => self.test_harker(),
             Event::Start => self.start(),
-            Event::Enter => self.show_harmony(true),
+            Event::Enter => {
+                self.show_harmony(true);
+                #[cfg(feature = "emulator")]
+                if android::compositor_test_requested() && self.live {
+                    if let Some(size) = self.screen.as_ref().map(|s| s.window.inner_size()) {
+                        match screen::test_pattern(size.width, size.height) {
+                            Ok(()) => log::info!("compositor test submitted"),
+                            Err(e) => log::error!("compositor test failed: {e}"),
+                        }
+                    }
+                }
+            }
             Event::StopBoot => self.stop.store(true, Relaxed),
             Event::ShareLogs => self.share_logs(),
         }
@@ -411,7 +423,10 @@ impl ApplicationHandler<News> for App {
                 log::info!("HarmonyOS: {event}");
                 (b.stage, b.level, b.line) = (stage, level, event.into());
             },
-            News::Shown => if let Some(b) = &mut self.ui.boot { b.shown = true; self.show_harmony(true); },
+            News::Shown => if let Some(b) = &mut self.ui.boot {
+                b.shown = true;
+                log::info!("HarmonyOS frame available to open");
+            },
             News::Ended(ok) => {
                 self.runs = false;
                 if self.live { self.show_harmony(false); }
@@ -441,15 +456,9 @@ impl ApplicationHandler<News> for App {
                 }
                 self.draw();
                 #[cfg(feature = "emulator")]
-                if android::compositor_test_requested() && !self.live {
-                    if let Some(size) = self.screen.as_ref().map(|s| s.window.inner_size()) {
-                        self.show_harmony(true);
-                        match screen::test_pattern(size.width, size.height) {
-                            Ok(()) => log::info!("compositor test submitted"),
-                            Err(e) => log::error!("compositor test failed: {e}"),
-                        }
-                    }
-                    return;
+                if android::compositor_test_requested() && self.ui.boot.is_none() {
+                    self.ui.boot = Some(Boot { title: "boot_title", stage: "b_screen", level: 0.5, line: String::new(), end: None, shown: false });
+                    let _ = self.news.send_event(News::Shown);
                 }
                 if moving { self.redraw(); }
                 return;

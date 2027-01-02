@@ -8,7 +8,11 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[repr(C)]
+struct PollFd { fd: RawFd, events: i16, revents: i16 }
+
 extern "C" {
+    fn poll(fds: *mut PollFd, count: std::ffi::c_ulong, timeout: i32) -> i32;
     fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
     fn bind(s: i32, to: *const u8, len: u32) -> i32;
     fn listen(s: i32, n: i32) -> i32;
@@ -66,6 +70,22 @@ fn draw(all: &All, layers: &[Layer], w: i32, h: i32) -> Vec<u8> {
     seen.iter().map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8).collect()
 }
 
+fn wait_for_pixels(fds: &[OwnedFd]) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    for fd in fds {
+        let mut entry = PollFd { fd: fd.as_raw_fd(), events: 1, revents: 0 };
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let status = unsafe { poll(&mut entry, 1, left.as_millis() as i32) };
+            if status > 0 && entry.revents & 1 != 0 { break; }
+            if status >= 0 || left.is_zero() || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn serve(c: OwnedFd, all: All, out: String, size: Head) {
     let c = Arc::new(c);
     let mut last = Instant::now() - Duration::from_secs(9);
@@ -98,7 +118,10 @@ fn serve(c: OwnedFd, all: All, out: String, size: Head) {
             what::SHOW => {
                 count += 1;
                 let layers = &m.layers[..m.head.n as usize];
-                if last.elapsed() > Duration::from_secs(2) {
+                let sample = last.elapsed() > Duration::from_secs(2);
+                let ready = wait_for_pixels(&fds);
+                if !ready { println!("picture {count}: acquire fence was not ready"); }
+                if sample && ready {
                     let now = draw(&all, layers, size.w, size.h);
                     if now != before {
                         let ppm = [format!("P6\n{} {}\n255\n", size.w, size.h).as_bytes(), &now].concat();
