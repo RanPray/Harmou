@@ -92,6 +92,7 @@ int main(void) { struct fsxattr x; int f = open("/data", O_RDONLY); printf("%d %
 C
 musl-gcc -O1 -idirafter /usr/include -idirafter "/usr/include/$(uname -m)-linux-gnu" -o "$root/bin/project" "$t/project.c"
 got=$(PATH=/bin "$t/android" "$harker" "$root" /bin/project project) || true
+echo "refused: $(cat "$t/refused.log" 2>/dev/null | head -n 5)"
 if [[ "$got" == "0 0 1" ]]; then echo "ok: a file's project"; else echo "FAILED: a file's project: $got"; failed=1; fi
 # Where Android refuses a second name for a file, a second file takes its place.
 got=$(PATH=/bin "$t/android" "$harker" "$root" /bin/sh sh -c 'echo a word > /data/one; chmod 640 /data/one; ln /data/one /data/two && cat /data/two && stat -c %a /data/two; ln /data/one /data/two 2> /dev/null || echo taken; rm /data/one /data/two' 2>&1) || true

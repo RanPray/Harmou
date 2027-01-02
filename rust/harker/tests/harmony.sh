@@ -73,6 +73,7 @@ if [[ -n "${WARM_BOOT:-}" ]]; then
 fi
 echo "-- the screen"; head -n 60 "$root/../screen.log" 2>/dev/null | cut -c1-400
 short() { sed -E 's/<[0-9]>\[/\n[/g' "$root/../kmsg.log" | grep -av '^$\|Failed to change mode\|INFO\]\[init_service_manager\|Args size is wrong\|ServiceLaunch name' | cut -c1-260; }
+echo "-- refused"; sort "$root/../refused.log" 2>/dev/null | head -n 1500 | cut -c1-200 | sed "s/^/REFUSED /"
 echo "-- how services ended"; short | grep -a 'Child process' | sed 's/.*Child process //; s/(pid [0-9]*)//' | sort | uniq -c | sort -rn | head -n 70
 echo "-- reached"; short | grep -ao 'key: bootevent[a-zA-Z._]*' | awk '!s[$0]++'
 echo "-- faults"; cut -c1-900 "$root/../fault.log" 2>/dev/null

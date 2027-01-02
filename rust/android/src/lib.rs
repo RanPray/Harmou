@@ -289,7 +289,7 @@ impl App {
         std::thread::spawn(move || {
             let mut files = vec![("device.txt", about.into_bytes())];
             for name in ["harmou.log", "harmou.prev.log", "harker.log"] { if let Ok(b) = fs::read(data.join(name)) { files.push((name, logs::tail(b))); } }
-            if let Ok(b) = fs::read(guest.join("kmsg.log")) { files.push(("kmsg.log", logs::tail(b))); }
+            for name in ["kmsg.log", "refused.log"] { if let Ok(b) = fs::read(guest.join(name)) { files.push((name, logs::tail(b))); } }
             let (graphics, now) = harmony::graphics_log(&guest, running);
             if !graphics.is_empty() { files.push(("harmony-graphics.txt", graphics)); }
             for (name, b) in [("harmony-now.txt", now), ("harmony-reports.txt", logs::guest_reports(&guest.join("root")))] { if !b.is_empty() { files.push((name, b)); } }

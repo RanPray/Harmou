@@ -31,6 +31,9 @@ pub struct Shared {
     pub mounting: Lock,
     pub mounts: harker::mounts::Table,
     identities: Lock,
+    /// Which refusals are written down already, and how many.
+    pub told: [AtomicU64; 512],
+    pub tells: AtomicU32,
     pub binder: crate::binder::Space,
 }
 

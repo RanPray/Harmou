@@ -154,8 +154,42 @@ unsafe extern "C" fn on_call(_: i32, info: *const i32, c: &mut Context) {
         return;
     }
     let a = [c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5]];
-    c.x[0] = if c.x[8] == SIGPROCMASK { mask(&mut c.mask, a) } else if c.x[8] == MADVISE { give_up(a[0], a[1], a[2]) } else { answer(c.x[8], a) } as u64;
+    c.x[0] = if c.x[8] == SIGPROCMASK { mask(&mut c.mask, a) } else if c.x[8] == MADVISE { give_up(a[0], a[1], a[2]) } else {
+        let r = answer(c.x[8], a);
+        if matches!(r, EPERM | EACCES | ENOSYS) { refused(c.x[8], a, r); }
+        r
+    } as u64;
 }
+
+/// Writes down what Android or Linux refuses, each kind once: the same start on a computer shows which of it is the phone's doing.
+#[cold]
+unsafe fn refused(n: u64, a: [u64; 6], r: i64) {
+    let Some(s) = shared::get() else { return };
+    let at = match n { CHDIR | TRUNCATE => a[0], MKNODAT | MKDIRAT | UNLINKAT | RENAMEAT | RENAMEAT2 | LINKAT | FACCESSAT | FACCESSAT2 | FCHMODAT | FCHOWNAT | OPENAT | NEWFSTATAT | STATX | UTIMENSAT => a[1], _ => 0 };
+    let path = given(at).unwrap_or(b"");
+    // Numbers differ from start to start.
+    let all = me().program.iter().chain(path).filter(|c| !c.is_ascii_digit()).copied().chain([n as u8, (n >> 8) as u8, r as u8]);
+    let all = if n == IOCTL { hash(hash(0xcbf2_9ce4_8422_2325, all), (a[1] as u32).to_le_bytes().into_iter()) } else { hash(0xcbf2_9ce4_8422_2325, all) };
+    use core::sync::atomic::Ordering::Relaxed;
+    let (word, bit) = (all as usize / 64 % s.told.len(), 1 << (all % 64));
+    if s.told[word].fetch_or(bit, Relaxed) & bit != 0 || s.tells.fetch_add(1, Relaxed) > 3000 { return; }
+    let mut b = Buf::new();
+    if b.add(me().root).and_then(|_| b.add(b"/../refused.log")).is_err() { return; }
+    let fd = call(OPENAT, [AT_CWD, b.zero() as u64, 0o2002101, 0o600, 0, 0]);
+    if fd < 0 { return; }
+    b.cut(0);
+    let _ = b.add(&me().program[..me().program.len().min(200)]);
+    for v in [n, (-r) as u64, if n == IOCTL { a[1] as u32 as u64 } else { 0 }] {
+        let mut t = [b' '; 21];
+        let (mut v, mut i) = (v, 20);
+        loop { t[i] = b'0' + (v % 10) as u8; v /= 10; if v == 0 { break; } i -= 1; }
+        let _ = b.add(&t[i - 1..]);
+    }
+    let _ = b.add(b" ").and_then(|_| b.add(&path[..path.len().min(300)])).and_then(|_| b.add(b"\n"));
+    call(64, [fd as u64, b.get().as_ptr() as u64, b.get().len() as u64, 0, 0, 0]);
+    call(CLOSE, [fd as u64, 0, 0, 0, 0, 0]);
+}
+fn hash(from: u64, b: impl Iterator<Item = u8>) -> u64 { b.fold(from, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3)) }
 
 /// The mask that holds after this signal is the one in its frame. SIGSYS stays out of it: blocked, it would end the process.
 unsafe fn mask(now: &mut u64, a @ [how, new, old, size, ..]: [u64; 6]) -> i64 {
