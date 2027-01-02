@@ -139,4 +139,5 @@
     <string name="harmou_boot_waiting">بانتظار مشغّل HarmonyOS</string>
     <string name="harmou_gpu_turnip">Turnip</string>
     <string name="harmou_gpu_panvk">PanVK</string>
+    <string name="harmou_boot_stopping">جارٍ إيقاف HarmonyOS</string>
 </resources>

@@ -32,7 +32,7 @@ mod tests {
                 let other = text(locale, key);
                 assert!(!other.is_empty() && !other.contains('\''), "{locale:?} {key}");
                 assert_eq!(other.matches('%').count(), english.matches('%').count(), "{locale:?} {key}");
-                assert!(other != english || ["firmware", "version", "remove_short", "system"].contains(key), "{locale:?} {key} is not translated");
+                assert!(other != english || ["firmware", "version", "remove_short", "system", "gpu_turnip", "gpu_panvk"].contains(key), "{locale:?} {key} is not translated");
             }
         }
     }

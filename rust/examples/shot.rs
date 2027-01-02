@@ -37,7 +37,7 @@ fn main() {
     let down = Firmware::Downloading { done: total * 42 / 100, total, waiting: false };
     // Name, page, firmware, page to go to, frames after that, a place held by a finger.
     type Shot = (&'static str, Screen, Firmware, Option<Screen>, u32, Option<(f32, f32)>);
-    let shots: [Shot; 20] = [
+    let shots: [Shot; 21] = [
         ("9-installed", Screen::Main(0), Firmware::Installed, None, 0, None),
         ("b1", Screen::Boot, Firmware::Installed, None, 0, None),
         ("b2", Screen::Boot, Firmware::Installed, None, 0, None),
@@ -51,6 +51,7 @@ fn main() {
         ("5-ready", Screen::Main(0), Firmware::Ready, None, 0, None),
         ("6-device", Screen::Main(1), Firmware::None, None, 0, None),
         ("7-settings", Screen::Main(2), down, None, 0, None),
+        ("gpu-drivers", Screen::Drivers, Firmware::Installed, None, 0, None),
         ("8-language", Screen::Language, Firmware::None, None, 0, None),
         ("m1", Screen::Main(0), Firmware::Ready, Some(Screen::Main(2)), 5, None),
         ("m2", Screen::Main(0), Firmware::Ready, Some(Screen::Main(2)), 9, None),
@@ -61,6 +62,7 @@ fn main() {
     ];
     for (name, screen, firmware, next, frames, finger) in shots {
         let mut ui = Ui::new(true);
+        ui.graphics.hardware = harmou::graphics::Driver::Turnip;
         (ui.top, ui.bottom, ui.phone, ui.firmware) = (38.0, 16.0, locale, firmware);
         if screen == Screen::Boot { ui.boot = Some(boot(name)); }
         (ui.checks, ui.free, ui.version) = (checks(), Some(182_400_000_000), "0.1".into());

@@ -264,6 +264,7 @@ pub struct Ui {
     pub version: String,
     pub graphics: Graphics,
     pub boot_waiting: bool,
+    pub boot_stopping: bool,
     /// The phone's language, and the one chosen in Settings.
     pub phone: Locale,
     pub chosen: Option<Locale>,
@@ -305,6 +306,7 @@ impl Ui {
             version: String::new(),
             graphics: Graphics::default(),
             boot_waiting: false,
+            boot_stopping: false,
             phone: Locale::English,
             chosen: None,
             motion: true,
@@ -429,7 +431,7 @@ impl Ui {
                 match e {
                     Event::SetupDone => self.show(Screen::Main(0)),
                     Event::TestHarker | Event::Start => self.show(Screen::Boot),
-                    Event::StopBoot => { self.boot = None; self.show(Screen::Main(0)); }
+                    Event::StopBoot => {}
                     _ => {}
                 }
             }
@@ -641,11 +643,11 @@ impl Ui {
         }
         let (bx, by, bw, bh) = (x + 20.0, y + h - 68.0, w - 40.0, 50.0);
         if f == Firmware::Installed {
-            let t = d.t("start");
+            let t = d.t(if self.boot.as_ref().is_some_and(|b| b.title == "boot_title" && b.end.is_none()) { "open" } else { "start" });
             return { self.button(d, bx, by, bw, bh, Some("play"), t, Kind::Soft, Action::Tell(Event::Start)); y + h };
         }
         d.fill(bx, by, bw, bh, bh / 2.0, rgba(CREAM, 0.20));
-        let t = d.t("start");
+        let t = d.t(if self.boot.as_ref().is_some_and(|b| b.title == "boot_title" && b.end.is_none()) { "open" } else { "start" });
         let tw = d.width(16.5, Bold, t).min(bw - 70.0);
         d.icon("play", bx + (bw - tw) / 2.0 - 14.0, by + 15.0, 20.0, cream(0.75));
         d.fit(bx + (bw - tw) / 2.0 + 14.0, by + 14.5, 16.5, Bold, cream(0.75), t, bw - 70.0);
@@ -730,20 +732,22 @@ impl Ui {
         d.icon("harmou", cx - 29.0, y + 27.0, 58.0, rgba(RED, 1.0));
         let title = d.t(match b.end { Some(Err(())) => "boot_fail", _ => b.title });
         d.center(cx, y + 178.0, 25.0, Black, cream(1.0), title, w);
-        let stage = d.t(if self.boot_waiting && b.level < 1.0 && b.end.is_none() { "boot_waiting" } else { b.stage });
+        let stage = d.t(if self.boot_stopping { "boot_stopping" }
+            else if self.boot_waiting && b.level < 1.0 && b.end.is_none() { "boot_waiting" }
+            else { b.stage });
         d.center(cx, y + 214.0, 15.5, Medium, cream(0.9), stage, w);
-        if b.end.is_none() { d.center(cx, y + 246.0, 46.0, Black, cream(1.0), &format!("{:.0}%", (b.level * 100.0).floor()), w); }
+        if b.end.is_none() && !self.boot_stopping { d.center(cx, y + 246.0, 46.0, Black, cream(1.0), &format!("{:.0}%", (b.level * 100.0).floor()), w); }
         let lines = d.lines(12.5, Medium, &b.line, w);
         for (i, l) in lines.iter().take(4).enumerate() { d.center(cx, y + 316.0 + 18.0 * i as f32, 12.5, Medium, cream(0.75), l, w); }
         let by = self.h - self.bottom - 74.0;
         let close = d.t(if b.end.is_some() { "close" } else { "stop" });
         let half = (self.w - 44.0) / 2.0;
         let mut buttons = vec![
-            (16.0, by, close, if b.end.is_some() { Action::Back } else { Action::Tell(Event::StopBoot) }),
+            (16.0, by, close, if b.end.is_some() { Action::Back } else if self.boot_stopping { Action::Nothing } else { Action::Tell(Event::StopBoot) }),
             (28.0 + half, by, d.t("share_logs"), Action::Tell(Event::ShareLogs)),
         ];
         if b.end.is_none() && b.title == "boot_title" {
-            if b.shown { buttons.push((16.0, by - 66.0, d.t("open"), Action::Tell(Event::Enter))); }
+            if b.shown && !self.boot_stopping { buttons.push((16.0, by - 66.0, d.t("open"), Action::Tell(Event::Enter))); }
             buttons.push((28.0 + half, by - 66.0, d.t("settings"), Action::Go(Screen::Main(2))));
         }
         for (x, by, label, a) in buttons {

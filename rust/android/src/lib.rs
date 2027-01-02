@@ -209,6 +209,7 @@ impl App {
         self.active_driver = driver;
         self.last_milestone = Instant::now();
         self.ui.boot_waiting = false;
+        self.ui.boot_stopping = false;
         let turnip_debug = self.device.as_ref().and_then(|d| device::turnip_debug(d.gpu, &d.gpu_name));
         let s = harmony::Start { version: self.ui.version.clone(), zone: android::zone().unwrap_or("Etc/UTC".into()), size: (size.width, size.height), hz, dpi: (window.scale_factor() * 160.0) as i32, turnip_debug, gpu, driver };
         let (news, stop, dir, log, input) = (self.news.clone(), self.stop.clone(), self.harmony(), self.data.join("harker.log"), self.input.clone());
@@ -344,7 +345,10 @@ impl App {
                     }
                 }
             }
-            Event::StopBoot => self.stop.store(true, Relaxed),
+            Event::StopBoot => {
+                self.stop.store(true, Relaxed);
+                self.ui.boot_stopping = self.runs;
+            }
             Event::ShareLogs => self.share_logs(),
             Event::ImportDriver => { if !self.ui.graphics.importing { android::pick_driver(); } }
             Event::SelectDriver(driver) => {
@@ -526,6 +530,7 @@ impl ApplicationHandler<News> for App {
             },
             News::Ended(ok) => {
                 self.runs = false;
+                self.ui.boot_stopping = false;
                 if self.live { self.show_harmony(false); }
                 if let Some(b) = &mut self.ui.boot { b.end = Some(if ok { Ok(()) } else { Err(()) }); }
             }
@@ -559,7 +564,7 @@ impl ApplicationHandler<News> for App {
                     let _ = self.news.send_event(News::Shown);
                 }
                 if self.runs && !self.ui.boot_waiting && self.last_milestone.elapsed() >= Duration::from_secs(45)
-                    && self.ui.boot.as_ref().is_some_and(|b| b.level < 1.0 && b.end.is_none())
+                    && self.ui.boot.as_ref().is_some_and(|b| b.level >= 0.85 && b.level < 1.0 && b.end.is_none())
                 {
                     self.ui.boot_waiting = true;
                     moving = true;

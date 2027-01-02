@@ -120,7 +120,7 @@
     <string name="harmou_gpu_imported">Impor</string>
     <string name="harmou_gpu_renderer">Perender</string>
     <string name="harmou_gpu_cpu_unavailable">CPU belum tersedia</string>
-    <string name="harmou_gpu_driver">Driver</string>
+    <string name="harmou_gpu_driver">Driver GPU</string>
     <string name="harmou_gpu_import">Impor driver GPU</string>
     <string name="harmou_gpu_importing">Mengimpor…</string>
     <string name="harmou_gpu_none">Tidak ada</string>
@@ -139,4 +139,5 @@
     <string name="harmou_boot_waiting">Menunggu launcher HarmonyOS</string>
     <string name="harmou_gpu_turnip">Turnip</string>
     <string name="harmou_gpu_panvk">PanVK</string>
+    <string name="harmou_boot_stopping">Menghentikan HarmonyOS</string>
 </resources>
