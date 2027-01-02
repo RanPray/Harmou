@@ -539,6 +539,12 @@ fn give_to(path: Option<u64>, fd: u64, user: u64, group: u64) -> i64 {
 unsafe fn owner(n: u64, a: [u64; 6], path: Option<u64>) {
     let (to, mode, id) = if n == STATX { (a[4], *((a[4] + 28) as *const u16) as u32, a[4] + 20) } else { (a[2], *((a[2] + 16) as *const u32), a[2] + 24) };
     let id = id as *mut u32;
+    // A pipe marked so by harmou::machine is an input device, whose number is in the mark.
+    if to != 0 && mode & 0o171000 == 0o011000 {
+        let minor = 64 + (mode & 7);
+        if n == STATX { *((to + 28) as *mut u16) = 0o020660; *((to + 128) as *mut [u32; 2]) = [13, minor]; }
+        else { *((to + 16) as *mut u32) = 0o020660; *((to + 32) as *mut u64) = 13 << 8 | minor as u64; }
+    }
     if to == 0 || *id != call(GETUID, [0; 6]) as u32 { return; }
     let who = if mode & 0o170000 == 0o040000 { given_to(path, a[0]) } else { [0; 2] };
     (*id, *id.add(1)) = (who[0], who[1]);

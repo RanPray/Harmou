@@ -61,6 +61,32 @@ pub fn guest_graphics_from_disk(root: &Path) -> Vec<u8> {
     cap_trace(output)
 }
 
+/// HarmonyOS' own log with nothing left out, oldest first, then its newest reports of programs that crashed or hung.
+pub fn guest_reports(root: &Path) -> Vec<u8> {
+    fn newest(dir: &Path, most: usize) -> Vec<std::path::PathBuf> {
+        let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+        all.sort_unstable();
+        all.drain(..all.len().saturating_sub(most));
+        all.into_iter().map(|(_, p)| p).collect()
+    }
+    let mut out = Vec::new();
+    for p in newest(&root.join("data/log/hilog"), 6) {
+        let Ok(f) = std::fs::File::open(&p) else { continue };
+        out.extend(format!("\n== {}\n", p.display()).bytes());
+        let _ = if p.extension().is_some_and(|e| e == "gz") { flate2::read::MultiGzDecoder::new(f).take(16 << 20).read_to_end(&mut out) } else { f.take(4 << 20).read_to_end(&mut out) };
+    }
+    out = tail(out);
+    for dir in ["data/log/eventlog/freeze", "data/log/faultlog/temp", "data/log/faultlog/faultlogger"] {
+        for p in newest(&root.join(dir), 12) {
+            let Ok(f) = std::fs::File::open(&p) else { continue };
+            out.extend(format!("\n== {}\n", p.display()).bytes());
+            let _ = f.take(64 << 10).read_to_end(&mut out);
+        }
+    }
+    out
+}
 
 /// The last part of a log, as long logs say at their end what went wrong.
 pub fn tail(mut b: Vec<u8>) -> Vec<u8> {
@@ -114,6 +140,20 @@ mod tests {
         let observed = super::guest_graphics_from_disk(&root);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(observed, b"render_service/mshvk: test graphics\n");
+    }
+
+    #[test]
+    fn reports_hold_the_whole_log_and_the_crashes() {
+        let root = std::env::temp_dir().join(format!("harmou-reports-{}", std::process::id()));
+        for (name, text) in [("data/log/hilog/hilog.txt", "foundation: gone\n"), ("data/log/faultlog/temp/cppcrash-1-2", "Reason: SIGSEGV\n")] {
+            let p = root.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        let all = String::from_utf8(super::guest_reports(&root)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(all.find("foundation: gone").unwrap() < all.find("Reason: SIGSEGV").unwrap());
+        assert!(super::guest_reports(&root).is_empty());
     }
 
     #[test]

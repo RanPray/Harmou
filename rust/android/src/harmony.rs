@@ -118,7 +118,8 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
 }
 
 /// Export a bounded dump of the guest graphics tags while its hilog service is alive.
-pub fn graphics_log(dir: &Path, running: bool) -> Vec<u8> {
+/// The display's and launcher's part of HarmonyOS' log, and all of what it holds now.
+pub fn graphics_log(dir: &Path, running: bool) -> (Vec<u8>, Vec<u8>) {
     fn capture(root: &Path) -> io::Result<Vec<u8>> {
         let runtime = harker().ok_or(io::ErrorKind::NotFound)?;
         let mut child = Command::new("/system/bin/toybox")
@@ -127,21 +128,23 @@ pub fn graphics_log(dir: &Path, running: bool) -> Vec<u8> {
             .args(["/system/bin/hilog", "hilog", "-x"])
             .env_clear().env("PATH", "/system/bin:/vendor/bin").current_dir(root)
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-        let output = harmou::logs::filter_guest_trace(child.stdout.take().unwrap().take(8 << 20));
+        let mut all = vec![];
+        child.stdout.take().unwrap().take(32 << 20).read_to_end(&mut all)?;
         let status = child.wait()?;
-        if output.is_empty() { return Err(io::Error::other(format!("hilog returned no display or launcher messages ({status})"))); }
-        Ok(output)
+        if all.is_empty() { return Err(io::Error::other(format!("hilog returned nothing ({status})"))); }
+        Ok(all)
     }
     let root = dir.join("root");
-    let mut output = if running {
+    let all = if running {
         capture(&root).unwrap_or_else(|err| format!("{err}\n").into_bytes())
     } else {
         Vec::new()
     };
+    let mut output = harmou::logs::filter_guest_trace(&all[..]);
     let persisted = harmou::logs::guest_graphics_from_disk(&root);
     if !persisted.is_empty() {
         output.extend_from_slice(b"\n--- persisted guest graphics logs ---\n");
         output.extend_from_slice(&persisted);
     }
-    output
+    (output, harmou::logs::tail(all))
 }

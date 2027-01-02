@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{symlink, OpenOptionsExt};
+use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// The screen in points, and Android's name of the time zone.
@@ -68,6 +68,8 @@ fn device(root: &Path, n: u32, name: &str, what: &str) -> io::Result<File> {
     let path = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes())?;
     extern "C" { fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32; }
     if unsafe { mkfifo(path.as_ptr(), 0o600) } != 0 { return Err(io::Error::last_os_error()); }
+    // The mark by which Harker knows it for a device, and its number.
+    fs::set_permissions(&pipe, fs::Permissions::from_mode(0o1600 | n))?;
     // Never waits for a reader.
     File::options().read(true).write(true).custom_flags(0o4000).open(pipe)
 }
@@ -92,7 +94,8 @@ pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
     put(&dir.join("cmdline"), &format!("ohos.boot.hardware=harmou ohos.boot.mode=normal ohos.boot.reboot_reason=AP_S_COLDBOOT ohos.boot.root_package=true {model}{country}oemSn={serial} ohos.boot.sn={serial} quiet\n"))?;
 
     if root.join("sys_prod/etc/param").is_dir() {
-        put(&root.join("sys_prod/etc/param/harmou.para"), &format!("const.graphics.rgba_1010108_supported=false\npersist.sys.graphic.hdrimage.enabled=0\npersist.sys.graphic.hdrvideo.enabled=0\npersist.time.timezone={}\n", m.zone))?;
+        // Room in the log for a whole start, so that "Share logs" shows why one stopped.
+        put(&root.join("sys_prod/etc/param/harmou.para"), &format!("hilog.buffersize.global=4194304\nhilog.buffersize.app=4194304\nhilog.buffersize.core=4194304\nhilog.buffersize.init=4194304\nconst.graphics.rgba_1010108_supported=false\npersist.sys.graphic.hdrimage.enabled=0\npersist.sys.graphic.hdrvideo.enabled=0\npersist.time.timezone={}\n", m.zone))?;
     }
     // Packages for a country and its apps are not in the firmware's file: told that they are there, HarmonyOS shows an error in place of its version.
     let parts = root.join("sys_prod/etc/xml/compose_package_content.xml");
@@ -175,6 +178,7 @@ mod tests {
         assert_eq!(first, fs::read_to_string(dir.join("cmdline")).unwrap());
         assert!(first.contains(" devmodel=ABC-AL10 ") && first.ends_with(" quiet\n"));
         assert_eq!(fs::read_to_string(dir.join("root/sys/class/input/event0/dev")).unwrap(), "13:64\n");
+        assert_eq!(fs::metadata(dir.join("root/dev/input/event1")).unwrap().permissions().mode() & 0o7777, 0o1601);
         input.touch(0, Finger::Down, 5, 6, 1);
         let mut b = [0u8; 24 * 6];
         input.touch.read_exact(&mut b).unwrap();

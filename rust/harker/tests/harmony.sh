@@ -32,7 +32,7 @@ for i in $(seq ${ROUNDS:-32}); do
         grep -q 'WelcomeComp:boot completed!' "$2/../hilog.all"; then
         printf 'Guide touch after %s: ' "$(date -u +%T)"
         ls "$2"/../seen-*.ppm | tail -n 1
-        timeout 3 bash -c 'printf "tap 315 1420\n" > "$1"' _ "$2/../hands" && tapped=1
+        timeout 3 bash -c 'printf "tap 354 1470\n" > "$1"' _ "$2/../hands" && tapped=1
     fi
 done
 echo "-- where they stand"; for p in /proc/[0-9]*; do readlink $p/cwd; done 2>/dev/null | sed "s#^$2#R#" | sort | uniq -c | sort -rn | head -n 20
