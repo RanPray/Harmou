@@ -341,6 +341,8 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             let mut r = if open { call(n, a) } else { at(0, !flag(flags, NO_FOLLOW))? };
             // Android refuses an app this one; the older has no flags.
             if r == ENOSYS && n == FACCESSAT2 && !open { r = call(FACCESSAT, [AT_CWD, out.zero() as u64, a[2], 0, 0, 0]); }
+            // init waits five seconds for each of these chips and parts of the disk, which never come.
+            if r == -2 && n == NEWFSTATAT && me().program.ends_with(b"/init") && matches!(given(a[1])?, b"/sys/class/graphics/fb0/" | b"/sys/devices/platform/huawei_sensor" | b"/dev/block/by-name/oeminfo" | b"/dev/block/by-name/nvme" | b"/dev/nve0") { r = 0; }
             if r == 0 && n == NEWFSTATAT && open { stand_in::looks_like(a[0], a[2] as *mut u32); }
             if r == 0 && (n == NEWFSTATAT || n == STATX) { owner(n, a, if open { None } else { Some(out.zero() as u64) }); }
             r
