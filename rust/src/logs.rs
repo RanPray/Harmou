@@ -11,9 +11,39 @@ pub fn guest_parameter_set(log: &str, name: &str) -> bool {
     })
 }
 
+/// Keep the guest's display and launcher events even if a line contains
+/// invalid UTF-8. The input is already bounded by the caller.
+pub fn filter_guest_trace(input: impl Read) -> Vec<u8> {
+    const TAGS: &[&[u8]] = &[
+        b"/mshvk:", b"/skia:", b"/HwStartupGuide:", b"/HCODEC:", b"/Harmou:",
+        b"/render_service/", b"/composer_host/", b"/com.ohos.sceneboard/",
+        b"/accountmgr/", b"/appspawn/APPSPAWN:", b"bootevent.launcher.ready",
+        b"bootevent.account.ready", b"bootevent.bms.main.bundles.ready",
+    ];
+    let mut output = Vec::new();
+    let mut input = BufReader::new(input);
+    let mut line = Vec::new();
+    while input.read_until(b'\n', &mut line).is_ok_and(|len| len > 0) {
+        if TAGS.iter().any(|tag| line.windows(tag.len()).any(|window| window == *tag)) {
+            output.extend_from_slice(&line);
+        }
+        line.clear();
+    }
+    cap_trace(output)
+}
+
+fn cap_trace(mut output: Vec<u8>) -> Vec<u8> {
+    const LIMIT: usize = 256 * 1024;
+    if output.len() > LIMIT {
+        let start = output.len() - LIMIT;
+        let cut = output[start..].iter().position(|&b| b == b'\n').map_or(output.len(), |n| start + n + 1);
+        output.drain(..cut);
+    }
+    output
+}
+
 /// Read recent Huawei HiLog rotations when the live socket has no matching graphics entries.
 pub fn guest_graphics_from_disk(root: &Path) -> Vec<u8> {
-    const LIMIT: usize = 256 * 1024;
     let mut logs: Vec<_> = std::fs::read_dir(root.join("data/log/hilog")).into_iter().flatten().flatten()
         .filter(|entry| {
             entry.file_type().is_ok_and(|ty| ty.is_file())
@@ -26,19 +56,9 @@ pub fn guest_graphics_from_disk(root: &Path) -> Vec<u8> {
     for (_, path) in logs.iter().rev().take(4).rev() {
         let Ok(file) = std::fs::File::open(path) else { continue };
         let gzip = flate2::read::MultiGzDecoder::new(file).take(4 << 20);
-        for line in BufReader::new(gzip).lines().map_while(Result::ok) {
-            if ["/mshvk:", "/skia:", "/HwStartupGuide:", "/HCODEC:", "/Harmou:"].iter().any(|tag| line.contains(tag)) {
-                output.extend_from_slice(line.as_bytes());
-                output.push(b'\n');
-            }
-        }
+        output.extend_from_slice(&filter_guest_trace(gzip));
     }
-    if output.len() > LIMIT {
-        let cut = output.len() - LIMIT;
-        let after_line = output[cut..].iter().position(|&byte| byte == b'\n').map_or(output.len(), |n| cut + n + 1);
-        output.drain(..after_line);
-    }
-    output
+    cap_trace(output)
 }
 
 

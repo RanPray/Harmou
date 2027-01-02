@@ -150,3 +150,11 @@ r16 leaves the bundled ICD untouched for ordinary Auto, Turnip, or PanVK boots. 
 The [signed r16 APK](https://github.com/RanPray/Harmou/actions/runs/53232791385/artifacts/18438138546) is the ARM64 build from `31061eb` and uses the persistent signing key. It installs over r15 with app data retained. Local workspace tests (20 total) and Cargo checks for Android ARM64 and the x86_64 emulator target passed.
 
 The [r16 Android emulator](https://github.com/RanPray/Harmou/actions/runs/53232791385/job/164849554259) passed bundled → imported → bundled selection under the app UID and the existing four-quadrant re-entry check. The [r16 firmware run](https://github.com/RanPray/Harmou/actions/runs/53232791385/job/164849773290) failed the visible-frame threshold. No physical retest of the new APK was available.
+
+### r17: display clock and launcher diagnostics
+
+The Xiaomi r16 export `harmou-logs-1798855898.zip` confirms the hard-link boot regression is fixed on that phone. The guest reached the bundle-ready write and delivered two opaque black frames before the display was opened. The export ended about 168 seconds after Start without a write to either account-ready or launcher-ready. The guest output is black independently of the Android activity's attach/detach events.
+
+The display protocol sent refresh before finishing its startup handshake, and the guest ran the compositor's external vsync callback directly on the socket receiver that also handles releases. r17 sends HELLO first, drops refresh packets when the peer's socket is full, and runs callbacks from a separate worker that coalesces queued refreshes to the latest timestamp. Presentation acknowledgements cannot move backwards. This fixes concrete display scheduling issues. The traces do not establish that those issues caused the account or launcher stall on the Xiaomi.
+
+Harmou samples hidden boot buffers periodically, waits for visible content before enabling Open, and uses launcher-ready only when no buffer could be sampled. Boot progress separately tracks the guest's account-ready write. Share Logs now queries live HiLog without tag arguments before filtering display, app spawn, and launcher events locally, and reuses the same filters for on-disk rotations.

@@ -2,6 +2,7 @@
 //! the few types of HarmonyOS that the drivers meet. The app's side is `android/src/screen.rs`.
 //! The order of messages and the layout of HarmonyOS' types follow Droidmony's drivers/ and protocol/ (AGPL-3.0).
 use std::ffi::{c_char, c_int, c_void};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 pub const SOCKET: &str = "/dev/unix/socket/harmou_screen";
@@ -82,6 +83,19 @@ impl Message {
 
     /// False: the other side is gone.
     pub fn send(&self, to: &impl AsRawFd, fds: &[RawFd]) -> bool {
+        self.send_with_flags(to, fds, 0).is_ok()
+    }
+
+    /// Vsync is replaceable. When a peer is busy, leave space for release acknowledgements.
+    pub fn send_tick(&self, to: &impl AsRawFd) -> io::Result<()> {
+        const DONTWAIT: c_int = 0x40;
+        match self.send_with_flags(to, &[], DONTWAIT) {
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            result => result,
+        }
+    }
+
+    fn send_with_flags(&self, to: &impl AsRawFd, fds: &[RawFd], flags: c_int) -> io::Result<()> {
         let layers = if self.head.what == what::SHOW { self.head.n as usize } else { 0 };
         let len = size_of::<Head>() + layers * size_of::<Layer>();
         let mut part = [self as *const _ as usize, len];
@@ -91,9 +105,13 @@ impl Message {
             files: if fds.is_empty() { std::ptr::null_mut() } else { &mut files as *mut _ as *mut c_void },
             files_len: if fds.is_empty() { 0 } else { (16 + 4 * fds.len()).next_multiple_of(8) }, flags: 0 };
         loop {
-            let r = unsafe { sendmsg(to.as_raw_fd(), &h, 0x4000) };
-            if r < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue; }
-            return r == len as isize;
+            let r = unsafe { sendmsg(to.as_raw_fd(), &h, 0x4000 | flags) };
+            if r < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted { continue; }
+                return Err(err);
+            }
+            return if r == len as isize { Ok(()) } else { Err(io::ErrorKind::WriteZero.into()) };
         }
     }
 
@@ -186,4 +204,32 @@ impl<T: Copy> List<T> {
 pub fn log(error: bool, text: &str) {
     let text = std::ffi::CString::new(text).unwrap_or_default();
     unsafe { HiLogPrint(3, if error { 6 } else { 4 }, 0xD001400, c"Harmou".as_ptr(), c"%{public}s".as_ptr(), text.as_ptr()); }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn busy_peer_does_not_block_or_disconnect_a_vsync_sender() -> io::Result<()> {
+        extern "C" { fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *mut c_int) -> c_int; }
+        let mut fds = [-1; 2];
+        if unsafe { socketpair(1, 5, 0, fds.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let [tx, rx] = fds.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+        let tick = Message::new(what::BEAT);
+        loop {
+            if let Err(err) = tick.send_with_flags(&tx, &[], 0x40) {
+                assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+                break;
+            }
+        }
+        tick.send_tick(&tx)?;
+        let (message, _) = Message::receive(&rx).unwrap();
+        assert_eq!(message.head.what, what::BEAT);
+        drop(rx);
+        assert!(tick.send_tick(&tx).is_err());
+        Ok(())
+    }
 }

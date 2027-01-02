@@ -34,13 +34,48 @@ struct Screen {
     beats: bool,
     on_beat: Option<Call<extern "C" fn(u32, u64, *mut c_void)>>,
     beat: u32,
-    last_beat: Instant,
     sent: u64,
     shown: u64,
     power: u32,
     light: u32,
 }
 static SCREEN: OnceLock<(Mutex<Screen>, Condvar)> = OnceLock::new();
+
+/// Keep just the newest panel timestamp while a callback is running. The
+/// receive thread must remain free to handle SHOWN during that callback.
+#[derive(Default)]
+struct Vsync {
+    state: Mutex<VsyncState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct VsyncState {
+    pending: Option<u64>,
+    closed: bool,
+}
+
+impl Vsync {
+    fn offer(&self, at: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.pending = Some(state.pending.map_or(at, |old| old.max(at)));
+        self.changed.notify_one();
+    }
+
+    fn next(&self) -> Option<u64> {
+        let state = self.state.lock().unwrap();
+        let (mut state, _) = self.changed.wait_timeout_while(state, Duration::from_millis(200), |s| {
+            !s.closed && s.pending.is_none()
+        }).unwrap();
+        if state.closed { return None; }
+        Some(state.pending.take().unwrap_or_else(now))
+    }
+
+    fn close(&self) {
+        self.state.lock().unwrap().closed = true;
+        self.changed.notify_one();
+    }
+}
 
 fn picture(h: &Handle) -> Option<Picture> {
     let f = std::fs::metadata(format!("/proc/self/fd/{}", h.fd)).ok()?;
@@ -71,32 +106,44 @@ fn start() -> bool {
     log(false, &format!("screen: {}x{}, {} Hz, {} dpi", size.w, size.h, size.hz, size.dpi));
     let app = Arc::new(app);
     let s = Screen { app: app.clone(), size, layers: [const { None }; 64], whole: None, whole_fence: None, stack: None, beats: false, on_beat: None, beat: 0,
-        last_beat: Instant::now(), sent: 0, shown: 0, power: 0, light: 255 };
+        sent: 0, shown: 0, power: 0, light: 255 };
     let _ = SCREEN.set((Mutex::new(s), Condvar::new()));
+    let ticks = Arc::new(Vsync::default());
+    let incoming = ticks.clone();
     std::thread::spawn(move || {
         while let Some((m, _)) = Message::receive(&*app) {
             match m.head.what {
-                what::BEAT => beat(m.head.number),
-                what::SHOWN => { let (s, c) = SCREEN.get().unwrap(); s.lock().unwrap().shown = m.head.number; c.notify_all(); }
+                what::BEAT => incoming.offer(m.head.number),
+                what::SHOWN => {
+                    let (s, c) = SCREEN.get().unwrap();
+                    let mut s = s.lock().unwrap();
+                    s.shown = s.shown.max(m.head.number);
+                    c.notify_all();
+                }
                 _ => {}
             }
         }
         log(true, "the app is gone");
+        incoming.close();
         let (s, c) = SCREEN.get().unwrap();
         s.lock().unwrap().shown = u64::MAX;
         c.notify_all();
     });
-    // HarmonyOS draws only when it is told that the panel begins a picture: slowly on while nobody looks.
-    std::thread::spawn(|| loop {
-        std::thread::sleep(Duration::from_millis(50));
-        if screen().last_beat.elapsed() > Duration::from_millis(200) { beat(now()); }
+    // A periodic tick keeps drawing alive if the Android panel falls idle.
+    std::thread::spawn(move || {
+        let mut previous = 0;
+        while let Some(at) = ticks.next() {
+            if at > previous {
+                beat(at);
+                previous = at;
+            }
+        }
     });
     true
 }
 
 fn beat(at: u64) {
     let mut s = screen();
-    s.last_beat = Instant::now();
     if !s.beats { return; }
     s.beat = s.beat.wrapping_add(1);
     let (n, call) = (s.beat, s.on_beat);
@@ -304,3 +351,27 @@ macro_rules! no { ($($name:ident)*) => { $(#[no_mangle] extern "C" fn $name() ->
 no!(CreateVirtualDisplay DestroyVirtualDisplay SetVirtualDisplayBuffer FastPresent GetDisplayIdentificationData GetDisplayVCPFeature SetDisplayVCPFeature GetHardwareCursorStats
     EnableHardwareCursorStats UpdateHardwareCursor SetTunnelLayerBuffer SetTunnelLayerId SetTunnelLayerPosition SetTunnelLayerProperty CommitTunnelLayer SetDisplayOverlayResolution
     GetLayerColor GetLayerAlpha GetLayerSize GetLayerColorKey GetLayerPalette GetLayerCompression SetLayerReadback InvokeLayerCmd GetDumpInfo UpdateConfig);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_vsync_keeps_the_newest_timestamp() {
+        let ticks = Vsync::default();
+        ticks.offer(10);
+        ticks.offer(40);
+        ticks.offer(20);
+        assert_eq!(ticks.next(), Some(40));
+        ticks.offer(70);
+        ticks.close();
+        assert_eq!(ticks.next(), None);
+    }
+
+    #[test]
+    fn idle_vsync_uses_the_monotonic_clock() {
+        let ticks = Vsync::default();
+        let before = now();
+        assert!(ticks.next().unwrap() >= before);
+    }
+}

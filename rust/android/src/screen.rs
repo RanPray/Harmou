@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Raw = *mut c_void;
 #[repr(C)]
@@ -98,6 +98,8 @@ struct Screen {
     display: Mutex<Option<Arc<OwnedFd>>>,
     count: AtomicU64,
     received: AtomicU64,
+    pixels: AtomicU8,
+    sampled_at: Mutex<Option<Instant>>,
 }
 static SCREEN: OnceLock<Screen> = OnceLock::new();
 fn screen() -> &'static Screen { SCREEN.get_or_init(Screen::default) }
@@ -105,6 +107,19 @@ fn screen() -> &'static Screen { SCREEN.get_or_init(Screen::default) }
 /// How many pictures HarmonyOS has shown.
 pub fn count() -> u64 { screen().count.load(Relaxed) }
 pub fn presented() -> u64 { screen().presented.load(Relaxed) }
+
+const BLACK: u8 = 1;
+const VISIBLE: u8 = 2;
+
+/// A confirmed black buffer is never sufficient to open the guest. Where
+/// buffers cannot be sampled, an actual launcher-ready event is the fallback.
+pub fn ready_to_open(launcher_ready: bool) -> bool {
+    match screen().pixels.load(Relaxed) {
+        VISIBLE => true,
+        BLACK => false,
+        _ => launcher_ready && count() > 0,
+    }
+}
 
 pub struct Listener(Arc<OwnedFd>);
 
@@ -125,6 +140,8 @@ pub fn open(root: &Path, w: i32, h: i32, hz: i32, dpi: i32) -> std::io::Result<L
     screen().count.store(0, Relaxed);
     screen().presented.store(0, Relaxed);
     screen().received.store(0, Relaxed);
+    screen().pixels.store(0, Relaxed);
+    *screen().sampled_at.lock().unwrap() = None;
     *screen().last.lock().unwrap() = None;
     let path = root.join(&SOCKET[1..]);
     std::fs::create_dir_all(path.parent().unwrap())?;
@@ -170,11 +187,12 @@ fn serve(c: Arc<OwnedFd>) {
             }
             what::FREE => { screen().pictures.lock().unwrap().remove(&m.head.number); true }
             what::DISPLAY => {
-                *screen().display.lock().unwrap() = Some(c.clone());
-                beat();
                 let size = *screen().size.lock().unwrap();
-                log::info!("HarmonyOS opens its screen: {}x{}", size.w, size.h);
-                Message { head: size, ..Default::default() }.send(&*c, &[])
+                if !(Message { head: size, ..Default::default() }).send(&*c, &[]) { break; }
+                *screen().display.lock().unwrap() = Some(c.clone());
+                log::info!("HarmonyOS opens its screen: {}x{} at {} Hz", size.w, size.h, size.hz);
+                beat();
+                true
             }
             what::SHOW => { show(&c, &m, fds); true }
             what::POWER => { log::info!("HarmonyOS' screen: {}", if m.head.n == 0 { "on" } else { "off" }); true }
@@ -305,14 +323,37 @@ fn release_fences(stats: Raw, before: &[(Arc<Surface>, Arc<Buffer>)]) -> Vec<Own
 }
 
 /// Sample the hidden boot frame before acknowledging it to the guest. Log counts only.
-fn sample_boot_pixels(layers: &[Layer], fds: &[OwnedFd], number: u64) {
-    let Some(layer) = layers.iter().find(|layer| layer.format == format::RGBA && layer.from.w > 0 && layer.from.h > 0) else { return };
-    let Some(buffer) = screen().pictures.lock().unwrap().get(&layer.memory).cloned() else { return };
+fn sample_boot_pixels(frame: &Frame, number: u64) -> Option<u8> {
+    if frame.layers.iter().any(|layer| {
+        layer.flags & 1 != 0 && layer.to.w > 0 && layer.to.h > 0 && layer.alpha > 0.0
+            && (layer.color & 0xff_ff_ff).to_le_bytes()[..3].iter().any(|&color| color >= 24)
+    }) {
+        return Some(VISIBLE);
+    }
+    let deadline = Instant::now() + Duration::from_millis(30);
+    let mut evidence = None;
+    for layer in frame.layers.iter().rev() {
+        if layer.flags & 1 != 0 || layer.alpha <= 0.0 || layer.from.w <= 0 || layer.from.h <= 0 {
+            continue;
+        }
+        let Some(buffer) = frame.buffers.get(&layer.memory) else { continue };
+        if !matches!(layer.format, format::RGBA | format::RGBX) { continue; }
+        if let Some(pixels) = sample_layer(layer, buffer, &frame.fences, number, deadline) {
+            if pixels == VISIBLE { return Some(VISIBLE); }
+            evidence = Some(pixels);
+        }
+        if Instant::now() >= deadline { break; }
+    }
+    evidence
+}
+
+fn sample_layer(layer: &Layer, buffer: &Buffer, fds: &[OwnedFd], number: u64, deadline: Instant) -> Option<u8> {
     if let Some(fence) = usize::try_from(layer.fence).ok().and_then(|i| fds.get(i)) {
         let mut entry = libc::pollfd { fd: fence.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut entry, 1, 30) } <= 0 || entry.revents & libc::POLLIN == 0 {
+        let left = deadline.saturating_duration_since(Instant::now()).as_millis() as i32;
+        if unsafe { libc::poll(&mut entry, 1, left) } <= 0 || entry.revents & libc::POLLIN == 0 {
             log::info!("HarmonyOS frame {number}: acquire fence not ready for pixel sample");
-            return;
+            return None;
         }
     }
     let mut d = Description::default();
@@ -322,11 +363,11 @@ fn sample_boot_pixels(layers: &[Layer], fds: &[OwnedFd], number: u64) {
         let (x, y) = (layer.from.x.max(0) as u32, layer.from.y.max(0) as u32);
         let w = (layer.from.w as u32).min(d.w.saturating_sub(x));
         let h = (layer.from.h as u32).min(d.h.saturating_sub(y));
-        if d.format != 1 || d.stride < d.w || w == 0 || h == 0 { return; }
+        if !matches!(d.format, 1 | 2) || d.stride < d.w || w == 0 || h == 0 { return None; }
         let status = AHardwareBuffer_lock(buffer.0, 3, -1, std::ptr::null(), &mut data);
         if status != 0 {
             log::info!("HarmonyOS frame {number}: Android buffer CPU read failed ({status})");
-            return;
+            return None;
         }
         let mut lit = 0;
         let mut alpha = 0;
@@ -337,14 +378,27 @@ fn sample_boot_pixels(layers: &[Layer], fds: &[OwnedFd], number: u64) {
                 for col in 0..GRID {
                     let at = line + (x + (2 * col + 1) * w / (2 * GRID)) as usize;
                     let [r, g, b, a] = data.cast::<[u8; 4]>().add(at).read();
-                    lit += (r.max(g).max(b) >= 24) as u32;
-                    alpha += (a != 0) as u32;
+                    let opaque = d.format == 2 || a != 0;
+                    lit += (opaque && r.max(g).max(b) >= 24) as u32;
+                    alpha += opaque as u32;
                 }
             }
         }
         let _ = AHardwareBuffer_unlock(buffer.0, std::ptr::null_mut());
         log::info!("HarmonyOS frame {number}: {lit}/{} lit samples, {alpha}/{} nontransparent", GRID * GRID, GRID * GRID);
+        if data.is_null() { None } else { Some(if lit > 0 { VISIBLE } else { BLACK }) }
     }
+}
+
+fn should_sample(received: u64) -> bool {
+    let s = screen();
+    if s.pixels.load(Relaxed) == VISIBLE { return false; }
+    let mut sampled = s.sampled_at.lock().unwrap();
+    if received >= 3 && sampled.is_some_and(|at| at.elapsed() < Duration::from_millis(750)) {
+        return false;
+    }
+    *sampled = Some(Instant::now());
+    true
 }
 
 fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
@@ -369,9 +423,11 @@ fn show(c: &Arc<OwnedFd>, m: &Message, fds: Vec<OwnedFd>) {
     let frame = Arc::new(Frame { layers: layers.to_vec(), fences: fds, buffers });
     // Hold the last frame across Back, window replacement, and the guest going idle.
     let mut window = s.window.lock().unwrap();
-    if window.is_none() && received < 3 {
+    if window.is_none() && should_sample(received) {
         drop(window);
-        sample_boot_pixels(layers, &frame.fences, m.head.number);
+        if let Some(pixels) = sample_boot_pixels(&frame, m.head.number) {
+            s.pixels.fetch_max(pixels, Relaxed);
+        }
         window = s.window.lock().unwrap();
     }
     if has_buffers { *s.last.lock().unwrap() = Some(frame.clone()); }
@@ -520,7 +576,13 @@ fn beat() {
         if let Some(d) = d {
             let mut m = Message::new(what::BEAT);
             m.head.number = at as u64;
-            if !m.send(&*d, &[]) { *screen().display.lock().unwrap() = None; }
+            if let Err(err) = m.send_tick(&*d) {
+                let mut display = screen().display.lock().unwrap();
+                if display.as_ref().is_some_and(|current| Arc::ptr_eq(current, &d)) {
+                    *display = None;
+                    log::info!("HarmonyOS display clock disconnected: {err}");
+                }
+            }
         }
         unsafe { AChoreographer_postFrameCallback64(AChoreographer_getInstance(), on, std::ptr::null_mut()); }
     }

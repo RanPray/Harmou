@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What HarmonyOS' services report, in the order they usually come, and how full that is.
-const WAY: [(&str, &str, f32); 9] = [
+const WAY: [(&str, &str, f32); 10] = [
     ("bootevent.samgr.ready", "b_services", 0.15),
     ("bootevent.hdf_devmgr.ready", "b_services", 0.22),
     ("bootevent.appspawn.started", "b_services", 0.30),
@@ -20,6 +20,7 @@ const WAY: [(&str, &str, f32); 9] = [
     ("bootevent.appfwk.ready", "b_screen", 0.62),
     ("bootevent.bootanimation.started", "b_screen", 0.70),
     ("bootevent.bms.main.bundles.ready", "b_home", 0.85),
+    ("bootevent.account.ready", "b_home", 0.90),
     ("bootevent.launcher.ready", "b_home", 1.0),
 ];
 
@@ -88,7 +89,7 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
         log::info!("HarmonyOS Turnip compatibility mode: {mode}");
     }
     let mut init = command.spawn()?;
-    let (mut read, mut left, mut reached, mut shown) = (0, String::new(), 0u16, false);
+    let (mut read, mut left, mut reached, mut shown, mut launcher_ready) = (0, String::new(), 0u16, false, false);
     let end = loop {
         if let Some(s) = init.try_wait()? { break Err(io::Error::other(format!("init ended: {s}"))); }
         // With init, Harker ends all the others.
@@ -101,6 +102,7 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
             for (index, (event, stage, level)) in WAY.into_iter().enumerate() {
                 if reached & (1 << index) == 0 && harmou::logs::guest_parameter_set(&left, event) {
                     reached |= 1 << index;
+                    launcher_ready |= event == "bootevent.launcher.ready";
                     tell(News::Way(stage, level, event));
                 }
             }
@@ -108,7 +110,7 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
             let keep = (left.len().saturating_sub(64)..left.len()).find(|i| left.is_char_boundary(*i)).unwrap_or(left.len());
             left.drain(..keep);
         }
-        if !shown && screen::count() > 0 { shown = true; tell(News::Shown); }
+        if !shown && screen::ready_to_open(launcher_ready) { shown = true; tell(News::Shown); }
         std::thread::sleep(Duration::from_millis(200));
     };
     *input.lock().unwrap() = None;
@@ -118,19 +120,16 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
 /// Export a bounded dump of the guest graphics tags while its hilog service is alive.
 pub fn graphics_log(dir: &Path, running: bool) -> Vec<u8> {
     fn capture(root: &Path) -> io::Result<Vec<u8>> {
-        const LIMIT: u64 = 256 * 1024;
         let runtime = harker().ok_or(io::ErrorKind::NotFound)?;
         let mut child = Command::new("/system/bin/toybox")
             .args(["timeout", "-s", "KILL", "6"])
             .arg(runtime.get_program()).arg(root)
-            .args(["/system/bin/hilog", "hilog", "-x", "-T", "mshvk,skia"])
+            .args(["/system/bin/hilog", "hilog", "-x"])
             .env_clear().env("PATH", "/system/bin:/vendor/bin").current_dir(root)
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-        let mut output = Vec::new();
-        let read = child.stdout.take().unwrap().take(LIMIT).read_to_end(&mut output);
+        let output = harmou::logs::filter_guest_trace(child.stdout.take().unwrap().take(8 << 20));
         let status = child.wait()?;
-        read?;
-        if output.is_empty() { return Err(io::Error::other(format!("hilog returned no graphics messages ({status})"))); }
+        if output.is_empty() { return Err(io::Error::other(format!("hilog returned no display or launcher messages ({status})"))); }
         Ok(output)
     }
     let root = dir.join("root");
