@@ -77,6 +77,7 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
     crate::graphics::select(dir, dir.parent().unwrap_or(dir), s.gpu, s.driver)?;
     log::info!("Guest Vulkan driver selected: {:?}", s.driver);
     let root = dir.join("root");
+    machine::begin(dir)?;
     *input.lock().unwrap() = Some(machine::prepare(dir, &Machine { w: s.size.0, h: s.size.1, zone: &s.zone })?);
     let _listener = screen::open(&root, s.size.0 as i32, s.size.1 as i32, s.hz, s.dpi)?;
     let mut command = harker().ok_or(io::ErrorKind::NotFound)?;
@@ -102,6 +103,7 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
             for (index, (event, stage, level)) in WAY.into_iter().enumerate() {
                 if reached & (1 << index) == 0 && harmou::logs::guest_parameter_set(&left, event) {
                     reached |= 1 << index;
+                    if event == "bootevent.account.ready" { File::create(dir.join(machine::LIVED))?; }
                     launcher_ready |= event == "bootevent.launcher.ready";
                     tell(News::Way(stage, level, event));
                 }

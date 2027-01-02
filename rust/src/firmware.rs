@@ -274,7 +274,18 @@ pub fn installed(dir: &Path) -> bool {
 }
 
 pub fn remove(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) { Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()), r => r }
+    // HarmonyOS closes some folders even to their owner.
+    fn open(dir: &Path) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        for e in fs::read_dir(dir)? { let e = e?; if e.file_type()?.is_dir() { open(&e.path())?; } }
+        Ok(())
+    }
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => { open(dir)?; fs::remove_dir_all(dir) }
+        r => r,
+    }
 }
 
 /// The text that tells a person what went wrong.

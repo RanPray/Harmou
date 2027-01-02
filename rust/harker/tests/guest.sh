@@ -81,8 +81,19 @@ mkdir -p "$root/dev/input"; mkfifo "$root/dev/input/event1"; chmod 1601 "$root/d
 same 'stat -c "%F %t %T" /dev/input/event1' 'character special file d 41'
 same 'echo a word > /dev/kmsg' ''
 [[ "$(cat "$t/kmsg.log")" == "a word" ]] || { echo "FAILED: the kernel's log"; failed=1; }
-# Where Android refuses a second name for a file, a second file takes its place.
 gcc -O1 -o "$t/android" "$(dirname "$0")/android.c"
+cat > "$t/project.c" <<'C'
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <stdio.h>
+#include <sys/ioctl.h>
+int main(void) { struct fsxattr x; int f = open("/data", O_RDONLY); printf("%d %d", ioctl(f, FS_IOC_FSGETXATTR, &x), ioctl(f, FS_IOC_FSSETXATTR, &x)); printf(" %d\n", ioctl(f, 0xf546) && errno == ENOTTY); }
+C
+musl-gcc -O1 -idirafter /usr/include -idirafter "/usr/include/$(uname -m)-linux-gnu" -o "$root/bin/project" "$t/project.c"
+got=$(PATH=/bin "$t/android" "$harker" "$root" /bin/project project) || true
+if [[ "$got" == "0 0 1" ]]; then echo "ok: a file's project"; else echo "FAILED: a file's project: $got"; failed=1; fi
+# Where Android refuses a second name for a file, a second file takes its place.
 got=$(PATH=/bin "$t/android" "$harker" "$root" /bin/sh sh -c 'echo a word > /data/one; chmod 640 /data/one; ln /data/one /data/two && cat /data/two && stat -c %a /data/two; ln /data/one /data/two 2> /dev/null || echo taken; rm /data/one /data/two' 2>&1) || true
 if [[ "$got" == $'a word\n640\ntaken' ]]; then echo "ok: a second name"; else printf 'FAILED: a second name\n%s\n' "$got"; failed=1; fi
 musl-gcc -O1 -o "$root/bin/init" "$(dirname "$0")/binder.c" -lpthread

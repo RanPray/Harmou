@@ -27,8 +27,9 @@ const RIGHTS: [u64; 8] = [8, 22, 23, 24, 27, 28, 35, 47];
 
 #[repr(C)]
 struct Step { code: u16, yes: u8, no: u8, value: u32 }
-/// The ioctls answered here: of binder, the access tokens, ashmem, files that are sealed, the signing of code, and input.
-const LETTERS: [u8; 6] = [b'b', b'A', 0x77, b'f', b'k', b'E'];
+/// The ioctls answered here: of binder, the access tokens, ashmem, files that are sealed, the signing of code, input,
+/// and of file systems.
+const LETTERS: [u8; 8] = [b'b', b'A', 0x77, b'f', b'k', b'E', b'X', 0xf5];
 /// The rooms of its own that clone can give a child: for mounts, groups, names, memory, users, processes and the network.
 const ROOMS: u64 = 0x7e02_0000;
 /// Private, and without room set aside.

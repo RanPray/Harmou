@@ -74,6 +74,20 @@ fn device(root: &Path, n: u32, name: &str, what: &str) -> io::Result<File> {
     File::options().read(true).write(true).custom_flags(0o4000).open(pipe)
 }
 
+/// Written in `dir` once HarmonyOS has made its user.
+pub const LIVED: &str = "lived";
+
+/// A first start that ended before HarmonyOS had made its user leaves half of one, so the next is a first start again.
+/// Its logs stay.
+pub fn begin(dir: &Path) -> io::Result<()> {
+    if dir.join(LIVED).exists() { return Ok(()); }
+    for e in fs::read_dir(dir.join("root/data")).into_iter().flatten().flatten() {
+        if e.file_name() == "log" { continue; }
+        if e.file_type()?.is_dir() { crate::firmware::remove(&e.path())?; } else { fs::remove_file(e.path())?; }
+    }
+    Ok(())
+}
+
 /// `dir`: the folder with HarmonyOS' root in it.
 pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
     let root = &dir.join("root");
@@ -184,6 +198,15 @@ mod tests {
         input.touch.read_exact(&mut b).unwrap();
         let e: Vec<(u16, u16, i32)> = b.chunks(24).map(|c| (u16::from_ne_bytes([c[16], c[17]]), u16::from_ne_bytes([c[18], c[19]]), i32::from_ne_bytes(c[20..24].try_into().unwrap()))).collect();
         assert_eq!(e, [(3, 0x2f, 0), (3, 0x39, e[1].2), (3, 0x35, 5), (3, 0x36, 6), (1, 0x14a, 1), (0, 0, 0)]);
+        fs::create_dir_all(dir.join("root/data/app/el1")).unwrap();
+        fs::create_dir_all(dir.join("root/data/log/hilog")).unwrap();
+        fs::set_permissions(dir.join("root/data/app"), fs::Permissions::from_mode(0o500)).unwrap();
+        begin(&dir).unwrap();
+        assert!(!dir.join("root/data/app").exists() && dir.join("root/data/log/hilog").exists());
+        fs::create_dir_all(dir.join("root/data/app/el1")).unwrap();
+        fs::write(dir.join(LIVED), "").unwrap();
+        begin(&dir).unwrap();
+        assert!(dir.join("root/data/app/el1").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }
