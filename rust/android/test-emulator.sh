@@ -28,7 +28,7 @@ press() {
 }
 adb install -r "$apk"
 # Just after the start the storage may not be there yet.
-for i in $(seq 20); do adb push "$package" "/sdcard/Download/my file (1).bin" && break; (( i < 20 )); sleep 3; done
+for i in $(seq 60); do adb push "$package" "/sdcard/Download/my file (1).bin" && break; (( i < 60 )); sleep 3; done
 adb logcat -c
 adb shell am start -W -n "$app/.HarmouActivity"
 shot 1-welcome 8

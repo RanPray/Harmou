@@ -13,8 +13,10 @@ try /system/bin/sh sh -c 'head -n 5 /system/etc/param/ohos.para; ls -l /system/b
 for p in toybox param hilog hdc bm aa; do [[ -e "$root/system/bin/$p" ]] && try "/system/bin/$p" "$p" --help; done
 # How far init comes. It starts the rest.
 printf '\n== init\n'; log="$root/../init.strace"
+# What Android refuses an app is refused here too.
+gcc -O1 -o "$root/../android" "$(dirname "$0")/android.c" || exit 1
 # In a room of its own for processes, so that nothing of it stays behind.
-room() { sudo timeout -s KILL "$1" unshare --pid --fork --kill-child=KILL --mount-proc setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups env -i ${FAULT:+FAULT="$FAULT"} ${ROUNDS:+ROUNDS="$ROUNDS"} ${GUIDE_TAP:+GUIDE_TAP="$GUIDE_TAP"} PATH=/usr/bin:/system/bin:/vendor/bin "${@:2}"; }
+room() { sudo timeout -s KILL "$1" unshare --pid --fork --kill-child=KILL --mount-proc setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups env -i ${FAULT:+FAULT="$FAULT"} ${ROUNDS:+ROUNDS="$ROUNDS"} ${GUIDE_TAP:+GUIDE_TAP="$GUIDE_TAP"} PATH=/usr/bin:/system/bin:/vendor/bin "$root/../android" "${@:2}"; }
 cat > "$root/../run.sh" <<'S'
 cd "$2"; [[ -z "${3:-}" ]] || { mkfifo "$2/../hands"; "$4" "$2/.." 720 1600 <> "$2/../hands" & sleep 1; "$3" "$2" "$2/../seen" 720 1600 320 > "$2/../screen.log" 2>&1 & sleep 2; }
 printf "hilog.buffersize.%s=8388608\n" global app core init > "$2/sys_prod/etc/param/harmou_test.para"
