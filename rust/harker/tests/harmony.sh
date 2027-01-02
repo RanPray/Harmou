@@ -46,6 +46,12 @@ run_guest() {
     room 380 bash "$root/../run.sh" "$harker" "$root" "$display" "$machine" "$(realpath "$(dirname "$0")")/fault.py" || true
 }
 display=${3:+$(realpath "$3")} machine=${4:+$(realpath "$4")}
+# A first start that is cut off while it installs its apps, as on a phone whose app is closed then.
+if [[ -n "${CUT_BOOT:-}" ]]; then
+    ROUNDS=$CUT_BOOT run_guest > /dev/null; d=$(dirname "$root")
+    echo "-- the start that was cut off came to"; grep -aEo 'key: bootevent\.[a-z.]*' "$d/kmsg.log" | tail -n 3
+    rm -f "$d"/seen-*.ppm "$d/kmsg.log" "$d/screen.log" "$d"/hilog.{new,all,txt} "$d/hands"
+fi
 run_guest
 if [[ -n "${WARM_BOOT:-}" ]]; then
     guest_dir=$(dirname "$root")

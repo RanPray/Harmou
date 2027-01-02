@@ -90,6 +90,7 @@ jobs:
           MESSAGE: ${{ github.event.head_commit.message }}
           TRACE: ${{ contains(github.event.head_commit.message, '[trace]') && '1' || '' }}
           GUIDE_TAP: ${{ contains(github.event.head_commit.message, '[guide tap]') && '1' || '' }}
+          CUT_BOOT: ${{ contains(github.event.head_commit.message, '[cut boot]') && '4' || '' }}
           WARM_BOOT: ${{ contains(github.event.head_commit.message, '[warm boot]') && '1' || '' }}
       # The last pictures of its screen, small, in the log.
       - if: always()
