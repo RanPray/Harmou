@@ -3,6 +3,7 @@
 # With rust/drivers' without_android and harmou's example machine the screen is written to ROOT/../seen-*.ppm. TRACE=1 starts a second time and writes down each call.
 set -uo pipefail
 harker=$(realpath "$1") root=$(realpath "$2")
+sudo mkdir -p /dev/input; sudo chmod 700 /dev/input # closed to apps, as on a phone
 # The kernel tells another path than the one that is given, as with /data/user/0 and /data/data on a phone.
 ln -sfn . "$(dirname "$root")/again"; root="$(dirname "$root")/again/root"
 ls -lR "$root/sys_prod/etc/bootanimation"; cat "$root/sys_prod/etc/bootanimation/"*.json | head -c 3000; ls -l "$root"; ls -l "$root/system/framework" "$root/vendor/bin" | head -n 60
@@ -31,6 +32,8 @@ for i in $(seq ${ROUNDS:-32}); do
     sleep 10
     timeout 20 "$1" "$2" /system/bin/hilog hilog -x > "$2/../hilog.new" 2>/dev/null
     [[ $(wc -l < "$2/../hilog.new") -lt 50 ]] || cat "$2/../hilog.new" >> "$2/../hilog.all"
+    # As the app does while its screen is seen.
+    [[ ! -p "$2/../hands" ]] || timeout 3 bash -c 'echo key 143 > "$1"' _ "$2/../hands"
     # Opt-in diagnostic: try the visible blue welcome control on the 720x1600 test screen.
     if [[ -n "${GUIDE_TAP:-}" && -z "$tapped" && -p "$2/../hands" && "$i" -ge 10 ]] &&
         grep -q 'WelcomeComp:boot completed!' "$2/../hilog.all"; then
@@ -73,6 +76,7 @@ if [[ -n "${WARM_BOOT:-}" ]]; then
         fi
     done
 fi
+if grep -aq 'powerState=\[BEGIN_SLEEP\]' "$root/../hilog.txt"; then echo "::warning::HarmonyOS' screen went to sleep"; fi
 echo "-- the screen"; head -n 60 "$root/../screen.log" 2>/dev/null | cut -c1-400
 short() { sed -E 's/<[0-9]>\[/\n[/g' "$root/../kmsg.log" | grep -av '^$\|Failed to change mode\|INFO\]\[init_service_manager\|Args size is wrong\|ServiceLaunch name' | cut -c1-260; }
 echo "-- refused"; sort "$root/../refused.log" 2>/dev/null | head -n 1500 | cut -c1-200 | sed "s/^/REFUSED /"

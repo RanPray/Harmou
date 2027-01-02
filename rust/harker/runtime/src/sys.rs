@@ -9,12 +9,12 @@ const SIGSYS: u64 = 31;
 const SIGSYS_BIT: u64 = 1 << (SIGSYS - 1);
 
 /// Sorted, for the filter.
-const OURS: [u64; 81] = [
+const OURS: [u64; 82] = [
     GETCWD, MKNODAT, MKDIRAT, UNLINKAT, SYMLINKAT, LINKAT, RENAMEAT, STATFS, TRUNCATE, FACCESSAT, CHDIR, FCHMODAT, FCHOWNAT, FCHOWN, OPENAT,
     READLINKAT, NEWFSTATAT, UTIMENSAT, SIGACTION, SIGPROCMASK,
     143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 158, 159, 174, 175, 176, 177, SOCKET, BIND, CONNECT, SENDTO, SETSOCKOPT, GETSOCKOPT, RECVMSG, EXECVE, RENAMEAT2, STATX, OPENAT2, FACCESSAT2,
-    // extended attributes
-    5, 6, 7, 8, 9, 10, 11, 12,
+    // news of a folder (inotify_add_watch), and extended attributes
+    27, 5, 6, 7, 8, 9, 10, 11, 12,
     // mounts, roots and rooms of its own; capabilities; the clock, the machine's names and its end
     39, 40, 41, 51, 97, 268, 90, 91, 112, 161, 162, 170, REBOOT,
     // who goes first
@@ -510,6 +510,8 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         }
         // Android's filter hands over what it has newer calls for.
         202 => call(242, [a[0], a[1], a[2], 0, 0, 0]),
+        // Meant for HarmonyOS' folder: its input service gives up when Android refuses it news of /dev/input.
+        27 => { place(AT_CWD, given(a[1])?, !flag(2, 0x0200_0000), &mut out, &mut rest)?; call(n, [a[0], out.zero() as u64, a[2], 0, 0, 0]) }
         // The kernel's news of devices, which no app hears: a socket on which none come.
         SOCKET if (a[0], a[2]) == (16, 15) => call(n, [1, a[1] & !0xf | 2, 0, 0, 0, 0]),
         // Buffers larger than Android allows an app: as large as it may have them.

@@ -131,7 +131,7 @@ pub fn prepare(dir: &Path, m: &Machine) -> io::Result<Input> {
     put(&root.join("sys/devices/virtual/input/input0/size"), &format!("{} {}", m.w, m.h))?;
     Ok(Input {
         touch: device(root, 0, "harmou touch screen", "PROP=2\nEV=b\nKEY=400 0 0 0 0 0\nABS=260800000000003\n")?,
-        keys: device(root, 1, "harmou keys", "PROP=0\nEV=3\nKEY=40000000 1e000000000000 0\n")?,
+        keys: device(root, 1, "harmou keys", "PROP=0\nEV=3\nKEY=40008000 1e000000000000 0\n")?,
     })
 }
 
@@ -154,7 +154,7 @@ impl Input {
         if what == Finger::Up && fingers == 0 { e.push((1, 0x14a, 0)); }
         send(&mut self.touch, &e);
     }
-    /// 116 is the power button, 158 the way back, 114 and 115 change the volume.
+    /// 116 is the power button, 143 wakes the screen or keeps it awake, 158 the way back, 114 and 115 change the volume.
     pub fn key(&mut self, code: u16, down: bool) { send(&mut self.keys, &[(1, code, down as i32)]); }
 }
 

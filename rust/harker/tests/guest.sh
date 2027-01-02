@@ -95,6 +95,16 @@ musl-gcc -O1 -idirafter /usr/include -idirafter "/usr/include/$(uname -m)-linux-
 got=$(PATH=/bin "$t/android" "$harker" "$root" /bin/project project) || true
 echo "refused: $(cat "$t/refused.log" 2>/dev/null | head -n 5)"
 if [[ "$got" == "0 0 1" ]]; then echo "ok: a file's project"; else echo "FAILED: a file's project: $got"; failed=1; fi
+# News of a folder is news of HarmonyOS' folder, not of Android's of the same name.
+cat > "$t/news.c" <<'C'
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/inotify.h>
+#include <unistd.h>
+int main(void) { char b[512]; int n = inotify_init1(IN_NONBLOCK), w = inotify_add_watch(n, "/only_here", IN_CREATE); close(open("/only_here/file", O_CREAT | O_WRONLY, 0600)); printf("%d %d\n", w > 0, read(n, b, sizeof b) > 0); }
+C
+mkdir "$root/only_here"; musl-gcc -O1 -o "$root/bin/news" "$t/news.c"
+same '/bin/news' '1 1'
 # Where Android refuses a second name for a file, a second file takes its place.
 got=$(PATH=/bin "$t/android" "$harker" "$root" /bin/sh sh -c 'echo a word > /data/one; chmod 640 /data/one; ln /data/one /data/two && cat /data/two && stat -c %a /data/two; ln /data/one /data/two 2> /dev/null || echo taken; rm /data/one /data/two' 2>&1) || true
 if [[ "$got" == $'a word\n640\ntaken' ]]; then echo "ok: a second name"; else printf 'FAILED: a second name\n%s\n' "$got"; failed=1; fi

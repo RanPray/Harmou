@@ -245,6 +245,9 @@ fn allocate(a: &Head) -> Option<OwnedFd> {
 }
 
 /// The app's window, or None while it has none or shows its own pages. `native`: an ANativeWindow.
+/// Whether somebody can see HarmonyOS' screen.
+pub fn watched() -> bool { screen().window.lock().unwrap().is_some() }
+
 pub fn set_window(native: Option<Raw>) -> bool {
     let s = screen();
     let mut w = s.window.lock().unwrap();

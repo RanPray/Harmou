@@ -176,7 +176,7 @@ pub unsafe fn input(fd: u64, what: u32, arg: u64) -> Option<i64> {
         }
         0x18..=0x1b => {}
         0x20 => bits(if touch { &[0, 1, 3] } else { &[0, 1] }),
-        0x21 => bits(if touch { &[0x14a] } else { &[113, 114, 115, 116, 158] }),
+        0x21 => bits(if touch { &[0x14a] } else { &[113, 114, 115, 116, 143, 158] }),
         0x23 => if touch { bits(&[0, 1, 0x2f, 0x35, 0x36, 0x39]) },
         0x22 | 0x24..=0x3f => {}
         0x40..=0x7f if touch => {

@@ -91,6 +91,7 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
     }
     let mut init = command.spawn()?;
     let (mut read, mut left, mut reached, mut shown, mut launcher_ready) = (0, String::new(), 0u16, false, false);
+    let mut woken: Option<std::time::Instant> = None;
     let end = loop {
         if let Some(s) = init.try_wait()? { break Err(io::Error::other(format!("init ended: {s}"))); }
         // With init, Harker ends all the others.
@@ -119,6 +120,11 @@ pub fn run(dir: &Path, log: &Path, s: &Start, input: &Mutex<Option<Input>>, stop
             left.drain(..keep);
         }
         if !shown && screen::ready_to_open(launcher_ready) { shown = true; tell(News::Shown); }
+        // HarmonyOS turns its screen off after half a minute without a finger, and no finger wakes it again.
+        if !screen::watched() { woken = None; } else if woken.is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
+            woken = Some(std::time::Instant::now());
+            if let Some(i) = input.lock().unwrap().as_mut() { i.key(143, true); i.key(143, false); }
+        }
         std::thread::sleep(Duration::from_millis(200));
     };
     *input.lock().unwrap() = None;
