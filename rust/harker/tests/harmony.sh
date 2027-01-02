@@ -3,6 +3,8 @@
 # With rust/drivers' without_android and harmou's example machine the screen is written to ROOT/../seen-*.ppm. TRACE=1 starts a second time and writes down each call.
 set -uo pipefail
 harker=$(realpath "$1") root=$(realpath "$2")
+# The kernel tells another path than the one that is given, as with /data/user/0 and /data/data on a phone.
+ln -sfn . "$(dirname "$root")/again"; root="$(dirname "$root")/again/root"
 ls -lR "$root/sys_prod/etc/bootanimation"; cat "$root/sys_prod/etc/bootanimation/"*.json | head -c 3000; ls -l "$root"; ls -l "$root/system/framework" "$root/vendor/bin" | head -n 60
 mkdir -p "$root"/{data,dev,tmp}
 try() { printf '\n$ %s\n' "$*"; timeout 20 env -i PATH=/system/bin:/vendor/bin HOME=/data "$harker" "$root" "$@" 2>&1 | grep -v "HiLogBase: Can't connect" | head -30 | cut -c1-300; local s=${PIPESTATUS[0]}; echo "-> $s"; return "$s"; }

@@ -4,7 +4,8 @@
 set -euo pipefail
 harker=$(realpath "$1")
 t=$(mktemp -d)
-root="$t/root"
+ln -s . "$t/again"
+root="$t/again/root" # a name with a link in it, as /data/user/0 of a phone: the kernel tells another
 mkdir -p "$root"/{bin,lib,etc,tmp,data,system/bin}
 cp "$(command -v busybox)" "$root/system/bin/busybox"
 for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true chown chmod grep test; do ln -s /system/bin/busybox "$root/bin/$n"; done
