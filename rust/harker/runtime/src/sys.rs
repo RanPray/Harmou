@@ -330,7 +330,11 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
             let mut to = Buf::new();
             place(a[0], given(a[1])?, n == LINKAT && flag(4, FOLLOW), &mut out, &mut rest)?;
             place(a[2], given(a[3])?, false, &mut to, &mut rest)?;
-            call(n, [AT_CWD, out.zero() as u64, AT_CWD, to.zero() as u64, if n == LINKAT { 0 } else { a[4] }, 0])
+            match call(n, [AT_CWD, out.zero() as u64, AT_CWD, to.zero() as u64, if n == LINKAT { 0 } else { a[4] }, 0]) {
+                // Android lets no app give a file a second name.
+                EACCES if n == LINKAT => copy_of(out.zero() as u64, to.zero() as u64),
+                r => r,
+            }
         }
         5 | 6 | 8 | 9 if given(a[1])?.starts_with(b"security.") => {
             place(AT_CWD, given(a[0])?, !matches!(n, 6 | 9), &mut out, &mut rest)?;
@@ -343,7 +347,11 @@ unsafe fn try_answer(n: u64, a: [u64; 6]) -> Result<i64, i64> {
         KILL if a[0] as i32 == -1 => 0,
         KILL | 130 => call(n, [shared::real(a[0] as i32 as i64) as u64, a[1], 0, 0, 0, 0]),
         TGKILL => call(n, [shared::real(a[0] as i32 as i64) as u64, shared::real(a[1] as i32 as i64) as u64, a[2], 0, 0, 0]),
-        IOCTL => binder::ioctl(a[0], a[1] as u32, a[2]).or_else(|| stand_in::ioctl(a[0], a[1] as u32, a[2])).unwrap_or_else(|| call(n, a)),
+        IOCTL => binder::ioctl(a[0], a[1] as u32, a[2]).or_else(|| stand_in::ioctl(a[0], a[1] as u32, a[2])).unwrap_or_else(|| match call(n, a) {
+            // Android refuses an app each question that is not on its list; a kernel that does not know one says this, which programs expect.
+            EACCES => -25,
+            r => r,
+        }),
         MMAP => binder::mmap(a).unwrap_or_else(|| call(n, a)),
         // Only what is shown a second time elsewhere changes paths (`mounted.rs`). Of rooms of its own a process gets that
         // for mounts; the others are said to be made.
@@ -533,6 +541,29 @@ fn give_to(path: Option<u64>, fd: u64, user: u64, group: u64) -> i64 {
         match path { Some(p) => call(6, [p, name, from, 8, 0, 0]), None => call(7, [fd, name, from, 8, 0, 0]) };
     }
     0
+}
+
+/// A second file in the place of a second name.
+/// shortcut: what is written to one later is not in the other, upgrade when a program relies on that.
+unsafe fn copy_of(from: u64, to: u64) -> i64 {
+    let from = call(OPENAT, [AT_CWD, from, 0o2100000, 0, 0, 0]);
+    if from < 0 { return from; }
+    let mut st = [0u32; 32];
+    let mut r = call(FSTAT, [from as u64, st.as_mut_ptr() as u64, 0, 0, 0, 0]);
+    // Only files have a content to copy.
+    if r == 0 && st[4] & 0o170000 != 0o100000 { r = EACCES; }
+    if r == 0 {
+        let made = call(OPENAT, [AT_CWD, to, 0o2000301, 0o600, 0, 0]);
+        r = made;
+        if made >= 0 {
+            r = loop { match call(71, [made as u64, from as u64, 0, 1 << 30, 0, 0]) { n if n > 0 => {} n => break n } };
+            if r == 0 { r = call(FCHMOD, [made as u64, st[4] as u64 & 0o7777, 0, 0, 0, 0]); }
+            call(CLOSE, [made as u64, 0, 0, 0, 0, 0]);
+            if r != 0 { call(UNLINKAT, [AT_CWD, to, 0, 0, 0, 0]); }
+        }
+    }
+    call(CLOSE, [from as u64, 0, 0, 0, 0, 0]);
+    r
 }
 
 /// What belongs to the app is root's for HarmonyOS, or whose folder it was made.

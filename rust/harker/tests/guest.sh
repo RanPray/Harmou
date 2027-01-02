@@ -7,7 +7,7 @@ t=$(mktemp -d)
 root="$t/root"
 mkdir -p "$root"/{bin,lib,etc,tmp,data,system/bin}
 cp "$(command -v busybox)" "$root/system/bin/busybox"
-for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true chown grep test; do ln -s /system/bin/busybox "$root/bin/$n"; done
+for n in sh ls cat echo id readlink pwd env mkdir mv ln rm stat touch uname seq wc sleep true chown chmod grep test; do ln -s /system/bin/busybox "$root/bin/$n"; done
 cp -L /lib/ld-musl-aarch64.so.1 "$root/lib/"
 echo inside > "$root/etc/name"
 echo outside > "$t/name"
@@ -81,6 +81,10 @@ mkdir -p "$root/dev/input"; mkfifo "$root/dev/input/event1"; chmod 1601 "$root/d
 same 'stat -c "%F %t %T" /dev/input/event1' 'character special file d 41'
 same 'echo a word > /dev/kmsg' ''
 [[ "$(cat "$t/kmsg.log")" == "a word" ]] || { echo "FAILED: the kernel's log"; failed=1; }
+# Where Android refuses a second name for a file, a second file takes its place.
+gcc -O1 -o "$t/android" "$(dirname "$0")/android.c"
+got=$(PATH=/bin "$t/android" "$harker" "$root" /bin/sh sh -c 'echo a word > /data/one; chmod 640 /data/one; ln /data/one /data/two && cat /data/two && stat -c %a /data/two; ln /data/one /data/two 2> /dev/null || echo taken; rm /data/one /data/two' 2>&1) || true
+if [[ "$got" == $'a word\n640\ntaken' ]]; then echo "ok: a second name"; else printf 'FAILED: a second name\n%s\n' "$got"; failed=1; fi
 musl-gcc -O1 -o "$root/bin/init" "$(dirname "$0")/binder.c" -lpthread
 got=$(timeout -s KILL 60 "$harker" "$root" /bin/init init) || failed=1
 if [[ "$got" == $'call and answer\nthe caller\'s number\none-way\na file\nan object called back\nnews of its end\na child with its parent\'s binder\n32000 calls from 16 threads\na dead manager' ]]; then echo "ok: binder"; else printf 'FAILED: binder\n%s\n' "$got"; failed=1; fi

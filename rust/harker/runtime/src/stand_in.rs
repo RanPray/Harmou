@@ -124,6 +124,10 @@ pub unsafe fn ioctl(fd: u64, what: u32, arg: u64) -> Option<i64> {
             *(arg as *mut u32) = flags as u32;
             return Some(0);
         }
+        // Which project a file's size counts for. Android lets no app ask or say it, and HarmonyOS makes no user without.
+        // shortcut: nothing is kept, so each file is of project 0; upgrade when HarmonyOS' own limits on size matter.
+        0x801c_581f => { core::ptr::write_bytes(arg as *mut u8, 0, 28); return Some(0); }
+        0x401c_5820 => return Some(0),
         _ => {}
     }
     if what >> 8 & 0xff == b'E' as u32 { return input(fd, what, arg); }
